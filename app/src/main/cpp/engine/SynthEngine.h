@@ -8,6 +8,9 @@
 
 #include "Event.h"
 #include "Voice.h"
+#include "dsp/Delay.h"
+#include "dsp/Lfo.h"
+#include "dsp/Reverb.h"
 #include "dsp/Smoother.h"
 #include "dsp/Wavetable.h"
 #include "midi/MidiReader.h"
@@ -60,7 +63,7 @@ private:
     void noteOff(int note);
     void setSustain(bool on);
     void allNotesOff();
-    void renderBlock(float* mono, int n);
+    void renderBlock(float* left, float* right, int n);
 
     static constexpr int kVoices = 8;
 
@@ -78,7 +81,10 @@ private:
     BlockSmoother bend_;      // -1..1
     BlockSmoother modWheel_;  // 0..1
     BlockSmoother modeWeight_[3];
-    float pressure_ = 0.f;
+    BlockSmoother pressure_;  // channel aftertouch 0..1
+    Lfo lfo_;
+    PingPongDelay delay_;
+    FdnReverb reverb_;
     float sampleRate_ = 48000.f;
     std::atomic<int> activeVoices_{0};
 

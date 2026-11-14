@@ -16,18 +16,30 @@ inline constexpr int kMaxBlock = 64;
 // Values shared by all voices for one render block (computed once by the engine).
 struct BlockContext {
     float bendStart = 0.f, bendEnd = 0.f;  // semitones
-    float modWheel = 0.f;                  // 0..1
     float modeStart[3] = {1.f, 0.f, 0.f};  // LP/BP/HP mix weights
     float modeInc[3] = {0.f, 0.f, 0.f};
+
+    // LFO: per-sample value already scaled by depth (-depth..+depth), and its routing.
+    enum LfoDest { Pitch = 0, Position = 1, Cutoff = 2, Amp = 3 };
+    const float* lfo = nullptr;
+    float lfoDepth = 0.f;
+    int lfoDest = Pitch;
+
+    // Channel aftertouch 0..1 (ramped across the block): opens the filter up to +2 octaves.
+    float pressureStart = 0.f, pressureInc = 0.f;
 };
 
 class Voice {
 public:
-    void setBank(const WavetableBank* bank) { osc_.setBank(bank); }
+    void setBank(const WavetableBank* bank) {
+        osc_.setBank(bank);
+        osc2_.setBank(bank);
+    }
 
     void setSampleRate(float sr) {
         sampleRate_ = sr;
         osc_.setSampleRate(sr);
+        osc2_.setSampleRate(sr);
         ampEnv_.setSampleRate(sr);
         filterEnv_.setSampleRate(sr);
         stealStep_ = 1.f / (0.003f * sr);  // 3 ms fade when stolen
@@ -49,6 +61,7 @@ public:
         }
         if (!isActive()) {
             osc_.resetPhase(0.0);
+            osc2_.resetPhase(0.0);
             filter_.reset();
             ampEnv_.reset();
             filterEnv_.reset();
@@ -109,18 +122,24 @@ public:
         filterEnv_.set(p.end(ParamId::FEnvAttack), p.end(ParamId::FEnvDecay), p.end(ParamId::FEnvSustain),
                        p.end(ParamId::FEnvRelease));
 
-        // ---- oscillator
-        osc_.setTable(p.stepped(ParamId::Osc1Table));
-        const float octave = static_cast<float>(p.stepped(ParamId::Osc1Octave)) * 12.f;
-        const float base = static_cast<float>(note_) + octave;
-        const float incStart = hz(base + p.start(ParamId::Osc1Detune) * 0.01f + ctx.bendStart) / sampleRate_;
-        const float incEnd = hz(base + p.end(ParamId::Osc1Detune) * 0.01f + ctx.bendEnd) / sampleRate_;
-        const float posStart = std::min(1.f, p.start(ParamId::Osc1Position) + ctx.modWheel);
-        const float posEnd = std::min(1.f, p.end(ParamId::Osc1Position) + ctx.modWheel);
+        // ---- LFO routing (pitch / position use the block's first and last LFO values)
+        const float lfoA = ctx.lfo ? ctx.lfo[0] : 0.f;
+        const float lfoB = ctx.lfo ? ctx.lfo[n - 1] : 0.f;
+        const bool lfoPitch = ctx.lfoDest == BlockContext::Pitch;
+        const bool lfoPos = ctx.lfoDest == BlockContext::Position;
+        const bool lfoCut = ctx.lfoDest == BlockContext::Cutoff && ctx.lfo;
+        const bool lfoAmp = ctx.lfoDest == BlockContext::Amp && ctx.lfo;
+        const float pitchA = ctx.bendStart + (lfoPitch ? lfoA * 2.f : 0.f);  // vibrato ±2 semitones
+        const float pitchB = ctx.bendEnd + (lfoPitch ? lfoB * 2.f : 0.f);
+        const float posModA = lfoPos ? lfoA * 0.5f : 0.f;
+        const float posModB = lfoPos ? lfoB * 0.5f : 0.f;
 
+        // ---- oscillators
         float buf[kMaxBlock] = {};
-        osc_.render(buf, n, incStart, incEnd, posStart, posEnd, p.start(ParamId::Osc1Level),
-                    p.end(ParamId::Osc1Level));
+        renderOsc(osc_, buf, n, p, ParamId::Osc1Table, ParamId::Osc1Octave, ParamId::Osc1Detune,
+                  ParamId::Osc1Position, ParamId::Osc1Level, pitchA, pitchB, posModA, posModB);
+        renderOsc(osc2_, buf, n, p, ParamId::Osc2Table, ParamId::Osc2Octave, ParamId::Osc2Detune,
+                  ParamId::Osc2Position, ParamId::Osc2Level, pitchA, pitchB, posModA, posModB);
 
         // ---- per-voice constants for this block
         const float keyOct = (static_cast<float>(note_) - 60.f) / 12.f;
@@ -135,10 +154,13 @@ public:
             const float ae = ampEnv_.next();
 
             // Cutoff in octaves: base + envelope (±6 oct) + key tracking + velocity (up to +3 oct)
-            const float oct = cutStart + cutInc * static_cast<float>(i) +
-                              p.at(ParamId::FilterEnvAmount, i) * fe * 6.f +
-                              p.at(ParamId::FilterKeyTrack, i) * keyOct +
-                              p.at(ParamId::FilterVelocity, i) * (velocity_ - 0.5f) * 3.f;
+            const float fi = static_cast<float>(i);
+            float oct = cutStart + cutInc * fi +
+                        p.at(ParamId::FilterEnvAmount, i) * fe * 6.f +
+                        p.at(ParamId::FilterKeyTrack, i) * keyOct +
+                        p.at(ParamId::FilterVelocity, i) * (velocity_ - 0.5f) * 3.f +
+                        (ctx.pressureStart + ctx.pressureInc * fi) * 2.f;
+            if (lfoCut) oct += ctx.lfo[i] * 4.f;  // ±4 octaves at full depth
             const float fc = std::clamp(std::exp2(oct), 16.f, maxCutoff_);
             const float g = std::tan(fc * piOverSr);
             const float res = p.at(ParamId::FilterResonance, i);
@@ -148,12 +170,12 @@ public:
             const float x = std::tanh(buf[i] * (1.f + drive * 7.f)) / (1.f + drive * 1.5f);
             const SvFilter::Out f = filter_.process(x, g, k);
 
-            const float fi = static_cast<float>(i);
             const float y = f.lp * (ctx.modeStart[0] + ctx.modeInc[0] * fi) +
                             f.bp * (ctx.modeStart[1] + ctx.modeInc[1] * fi) +
                             f.hp * (ctx.modeStart[2] + ctx.modeInc[2] * fi);
 
             float gain = ae * velAmp;
+            if (lfoAmp) gain *= 1.f - 0.5f * ctx.lfoDepth + 0.5f * ctx.lfo[i];  // tremolo
             if (stealing_) {
                 stealGain_ -= stealStep_;
                 if (stealGain_ <= 0.f) finishSteal();
@@ -166,6 +188,20 @@ public:
 
 private:
     static float hz(float semis) { return 440.f * std::exp2((semis - 69.f) / 12.f); }
+
+    void renderOsc(WavetableOsc& osc, float* buf, int n, const ParamStore& p, ParamId table, ParamId octave,
+                   ParamId detune, ParamId position, ParamId level, float pitchA, float pitchB, float posModA,
+                   float posModB) {
+        osc.setTable(p.stepped(table));  // keep table state current even when silent
+        const float levelA = p.start(level), levelB = p.end(level);
+        if (levelA <= 0.f && levelB <= 0.f) return;
+        const float base = static_cast<float>(note_) + static_cast<float>(p.stepped(octave)) * 12.f;
+        const float incA = hz(base + p.start(detune) * 0.01f + pitchA) / sampleRate_;
+        const float incB = hz(base + p.end(detune) * 0.01f + pitchB) / sampleRate_;
+        const float posA = std::clamp(p.start(position) + posModA, 0.f, 1.f);
+        const float posB = std::clamp(p.end(position) + posModB, 0.f, 1.f);
+        osc.render(buf, n, incA, incB, posA, posB, levelA, levelB);
+    }
 
     void finishSteal() {
         if (!stealing_) return;
@@ -180,6 +216,7 @@ private:
     }
 
     WavetableOsc osc_;
+    WavetableOsc osc2_;
     SvFilter filter_;
     Adsr ampEnv_;
     Adsr filterEnv_;

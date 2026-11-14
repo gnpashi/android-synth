@@ -59,7 +59,10 @@ fun Knob(
     val change by rememberUpdatedState(onChange)
     val reset by rememberUpdatedState(onReset)
     var acc by remember { mutableFloatStateOf(0f) }
-    val valueSize = (size.value * 0.15f).coerceIn(11f, 16f).sp
+    // Shrink long values ("Harmonics", "Position") so they stay inside small dials.
+    val fit = (6.5f / valueText.length.coerceAtLeast(1)).coerceAtMost(1f)
+    val valueSize = ((size.value * 0.16f).coerceIn(11f, 16f) * fit).coerceAtLeast(9f).sp
+    val labelSize = (size.value * 0.2f).coerceIn(11f, 13f).sp
 
     Column(
         modifier = modifier.width(size + 8.dp),
@@ -119,7 +122,7 @@ fun Knob(
                 overflow = TextOverflow.Clip,
             )
         }
-        Text(label, color = SynthColors.TextDim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(label, color = SynthColors.TextDim, fontSize = labelSize, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

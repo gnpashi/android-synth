@@ -6,7 +6,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.unit.sp
+import dev.morphwave.synth.ui.SynthColors
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
@@ -36,25 +41,87 @@ private fun K(
     }
 }
 
+private val LFO_SHAPES = listOf("Sine", "Tri", "Saw", "Square", "S&H")
+private val LFO_TARGETS = listOf("Pitch", "Position", "Cutoff", "Amp")
+
+@Composable
+private fun OscSection(vm: SynthViewModel, n: Int, size: Dp) {
+    Section("Oscillator $n") {
+        K(vm, "osc$n.table", size, format = { vm.wavetableNames.getOrElse(it.toInt()) { "?" } })
+        K(vm, "osc$n.position", size)
+        K(vm, "osc$n.octave", size)
+        K(vm, "osc$n.detune", size)
+        K(vm, "osc$n.level", size)
+    }
+}
+
 @Composable
 fun OscillatorPage(vm: SynthViewModel) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val size = knobSizeFor(maxWidth, maxHeight, rows = 1, maxPerRow = 7, sectionsPerRow = 2)
+        val size = knobSizeFor(maxWidth, maxHeight, rows = 2, maxPerRow = 7, sectionsPerRow = 2)
+        Column(
+            Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                OscSection(vm, 1, size)
+                Section("Master") {
+                    K(vm, "midi.bendRange", size)
+                    K(vm, "master.volume", size)
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                OscSection(vm, 2, size)
+                // Keeps the two oscillator sections left-aligned with each other.
+                Spacer(Modifier.width((size + 10.dp) * 2 + 16.dp))
+            }
+        }
+    }
+}
+
+@Composable
+fun ModulationPage(vm: SynthViewModel) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val size = knobSizeFor(maxWidth, maxHeight, rows = 1, maxPerRow = 6, sectionsPerRow = 1)
+        Column(
+            Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Section("LFO") {
+                K(vm, "lfo.rate", size, format = { if (it < 10f) "%.2f Hz".format(it) else "%.1f Hz".format(it) })
+                K(vm, "lfo.shape", size, format = { LFO_SHAPES.getOrElse(it.toInt()) { "?" } })
+                K(vm, "lfo.dest", size, format = { LFO_TARGETS.getOrElse(it.toInt()) { "?" } })
+                K(vm, "lfo.depth", size)
+            }
+            Text(
+                "Mod wheel adds LFO depth · Aftertouch opens the filter",
+                color = SynthColors.TextDim,
+                fontSize = 13.sp,
+            )
+        }
+    }
+}
+
+@Composable
+fun EffectsPage(vm: SynthViewModel) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val size = knobSizeFor(maxWidth, maxHeight, rows = 1, maxPerRow = 6, sectionsPerRow = 2)
         Row(
             Modifier.fillMaxSize(),
             horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Section("Oscillator 1") {
-                K(vm, "osc1.table", size, format = { vm.wavetableNames.getOrElse(it.toInt()) { "?" } })
-                K(vm, "osc1.position", size)
-                K(vm, "osc1.octave", size)
-                K(vm, "osc1.detune", size)
-                K(vm, "osc1.level", size)
+            Section("Delay") {
+                K(vm, "delay.time", size)
+                K(vm, "delay.feedback", size)
+                K(vm, "delay.mix", size)
             }
-            Section("Master") {
-                K(vm, "midi.bendRange", size)
-                K(vm, "master.volume", size)
+            Section("Reverb") {
+                K(vm, "reverb.size", size)
+                K(vm, "reverb.damp", size)
+                K(vm, "reverb.mix", size)
             }
         }
     }

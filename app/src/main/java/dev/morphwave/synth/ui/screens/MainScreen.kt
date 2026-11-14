@@ -35,7 +35,7 @@ import dev.morphwave.synth.ui.SynthColors
 import dev.morphwave.synth.ui.components.PianoStrip
 import kotlinx.coroutines.launch
 
-private val PAGES = listOf("Oscillators", "Filter + Env")
+private val PAGES = listOf("Osc", "Filter", "Mod", "FX")
 
 @Composable
 fun MainScreen(vm: SynthViewModel) {
@@ -68,6 +68,8 @@ fun MainScreen(vm: SynthViewModel) {
             when (page) {
                 0 -> OscillatorPage(vm)
                 1 -> FilterEnvPage(vm)
+                2 -> ModulationPage(vm)
+                3 -> EffectsPage(vm)
             }
         }
 

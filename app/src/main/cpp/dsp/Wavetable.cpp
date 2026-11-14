@@ -1,4 +1,4 @@
-#include "Wavetable.h"
+﻿#include "Wavetable.h"
 
 #include <algorithm>
 #include <cmath>
@@ -106,7 +106,7 @@ std::unique_ptr<Wavetable> makePwm() {
 
 std::unique_ptr<Wavetable> makeHarmonicSweep() {
     constexpr int kFrames = 16;
-    auto wt = std::make_unique<Wavetable>("Harmonics", kFrames);
+    auto wt = std::make_unique<Wavetable>("Sweep", kFrames);
     for (int f = 0; f < kFrames; ++f) {
         const double t = static_cast<double>(f) / (kFrames - 1);
         const double top = 1.0 + t * t * 127.0;  // number of harmonics, rising quadratically

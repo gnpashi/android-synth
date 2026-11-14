@@ -23,6 +23,7 @@ SynthEngine::SynthEngine() {
     for (Voice& v : voices_) v.setBank(&bank_);
     bend_.snap(0.f);
     modWheel_.snap(0.f);
+    pressure_.snap(0.f);
     modeWeight_[0].snap(1.f);
     modeWeight_[1].snap(0.f);
     modeWeight_[2].snap(0.f);
@@ -108,6 +109,9 @@ void SynthEngine::prepare(float sampleRate) {
     sampleRate_ = sampleRate;
     params_.setSampleRate(sampleRate);
     for (Voice& v : voices_) v.setSampleRate(sampleRate);
+    lfo_.setSampleRate(sampleRate);
+    delay_.prepare(sampleRate, 2.1f);
+    reverb_.prepare(sampleRate);
 }
 
 EngineStats SynthEngine::stats() {
@@ -143,14 +147,21 @@ oboe::DataCallbackResult SynthEngine::onAudioReady(oboe::AudioStream* stream, vo
 
     auto* out = static_cast<float*>(audioData);
     const int channels = stream->getChannelCount();
-    float mono[kMaxBlock];
+    float left[kMaxBlock];
+    float right[kMaxBlock];
     int done = 0;
     while (done < numFrames) {
         const int n = std::min(kMaxBlock, numFrames - done);
-        renderBlock(mono, n);
+        renderBlock(left, right, n);
         float* dst = out + static_cast<size_t>(done) * channels;
-        for (int i = 0; i < n; ++i) {
-            for (int c = 0; c < channels; ++c) dst[i * channels + c] = mono[i];
+        if (channels >= 2) {
+            for (int i = 0; i < n; ++i) {
+                dst[i * channels] = left[i];
+                dst[i * channels + 1] = right[i];
+                for (int c = 2; c < channels; ++c) dst[i * channels + c] = 0.f;
+            }
+        } else {
+            for (int i = 0; i < n; ++i) dst[i] = 0.5f * (left[i] + right[i]);
         }
         done += n;
     }
@@ -163,16 +174,18 @@ oboe::DataCallbackResult SynthEngine::onAudioReady(oboe::AudioStream* stream, vo
     return oboe::DataCallbackResult::Continue;
 }
 
-void SynthEngine::renderBlock(float* mono, int n) {
-    std::fill(mono, mono + n, 0.f);
+void SynthEngine::renderBlock(float* left, float* right, int n) {
+    std::fill(left, left + n, 0.f);
     params_.beginBlock(n);
     const float coef = blockCoef(n, 0.008f, sampleRate_);
     bend_.begin(n, coef);
     modWheel_.begin(n, coef);
+    pressure_.begin(n, coef);
+
+    BlockContext ctx;
 
     // Filter mode is crossfaded (LP/BP/HP weights) so switching never clicks.
     const int mode = params_.stepped(ParamId::FilterMode);
-    BlockContext ctx;
     for (int m = 0; m < 3; ++m) {
         modeWeight_[m].target = m == mode ? 1.f : 0.f;
         modeWeight_[m].begin(n, coef);
@@ -182,20 +195,47 @@ void SynthEngine::renderBlock(float* mono, int n) {
     const float range = static_cast<float>(params_.stepped(ParamId::PitchBendRange));
     ctx.bendStart = bend_.start * range;
     ctx.bendEnd = bend_.end() * range;
-    ctx.modWheel = modWheel_.end();
+    ctx.pressureStart = pressure_.start;
+    ctx.pressureInc = pressure_.inc;
+
+    // LFO (global). The mod wheel adds depth on top of the Depth knob.
+    float lfoBuf[kMaxBlock];
+    const int shape = params_.stepped(ParamId::LfoShape);
+    for (int i = 0; i < n; ++i) {
+        const float depth = std::min(1.f, params_.at(ParamId::LfoDepth, i) + modWheel_.at(i));
+        lfoBuf[i] = lfo_.next(params_.at(ParamId::LfoRate, i), shape) * depth;
+    }
+    ctx.lfo = lfoBuf;
+    ctx.lfoDepth = std::min(1.f, params_.end(ParamId::LfoDepth) + modWheel_.end());
+    ctx.lfoDest = params_.stepped(ParamId::LfoDest);
 
     int active = 0;
     for (Voice& v : voices_) {
         if (!v.isActive()) continue;
-        v.render(mono, n, params_, ctx);
+        v.render(left, n, params_, ctx);
         ++active;
     }
     activeVoices_.store(active, std::memory_order_relaxed);
 
+    // Voices are mono; effects make it stereo.
+    for (int i = 0; i < n; ++i) {
+        left[i] *= 0.5f;  // polyphony headroom
+        right[i] = left[i];
+    }
+
+    const ParamStore& p = params_;
+    delay_.process(left, right, n,
+                   [&p](int i) { return p.at(ParamId::DelayTime, i); },
+                   [&p](int i) { return p.at(ParamId::DelayFeedback, i); },
+                   [&p](int i) { return p.at(ParamId::DelayMix, i); });
+    reverb_.process(left, right, n, p.end(ParamId::ReverbSize), p.end(ParamId::ReverbDamp),
+                    [&p](int i) { return p.at(ParamId::ReverbMix, i); });
+
     for (int i = 0; i < n; ++i) {
         const float v = params_.at(ParamId::MasterVolume, i);
-        const float x = mono[i] * v * v * 0.5f;  // perceptual volume curve + polyphony headroom
-        mono[i] = std::tanh(x);                  // soft safety clip
+        const float g = v * v;  // perceptual volume curve
+        left[i] = std::tanh(left[i] * g);  // soft safety clip
+        right[i] = std::tanh(right[i] * g);
     }
 }
 
@@ -206,7 +246,7 @@ void SynthEngine::handleEvent(const Event& e) {
         case EventType::PitchBend:
             bend_.target = std::clamp((static_cast<float>(e.value) - 8192.f) / 8192.f, -1.f, 1.f);
             break;
-        case EventType::ChannelPressure: pressure_ = e.data2 / 127.f; break;
+        case EventType::ChannelPressure: pressure_.target = e.data2 / 127.f; break;
         case EventType::ControlChange:
             switch (e.data1) {
                 case 1: modWheel_.target = e.data2 / 127.f; break;

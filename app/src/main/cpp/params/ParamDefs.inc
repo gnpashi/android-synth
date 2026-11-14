@@ -1,4 +1,4 @@
-// Single source of truth for every engine parameter.
+﻿// Single source of truth for every engine parameter.
 // The Kotlin side reads this table at start-up through JNI (nativeGetParamTable), so it never
 // needs to be duplicated. Append new parameters at the end so saved ids stay stable.
 //
@@ -7,9 +7,9 @@
 //   unit:  display hint for the UI ("%", "s", "Hz", "ct", "st", or "")
 
 PARAM(MasterVolume,    "master.volume",   "Volume",     0.f,    1.f,     0.7f,   0, 0, "%")
-PARAM(PitchBendRange,  "midi.bendRange",  "Bend range", 0.f,    12.f,    2.f,    1, 0, "st")
-PARAM(Osc1Table,       "osc1.table",      "Wavetable",  0.f,    5.f,     0.f,    1, 0, "")
-PARAM(Osc1Position,    "osc1.position",   "Position",   0.f,    1.f,     0.f,    0, 0, "%")
+PARAM(PitchBendRange,  "midi.bendRange",  "Bend"      , 0.f,    12.f,    2.f,    1, 0, "st")
+PARAM(Osc1Table,       "osc1.table",      "Table",      0.f,    5.f,     0.f,    1, 0, "")
+PARAM(Osc1Position,    "osc1.position",   "Pos",        0.f,    1.f,     0.f,    0, 0, "%")
 PARAM(Osc1Octave,      "osc1.octave",     "Octave",     -3.f,   3.f,     0.f,    1, 0, "")
 PARAM(Osc1Detune,      "osc1.detune",     "Detune",     -100.f, 100.f,   0.f,    0, 0, "ct")
 PARAM(Osc1Level,       "osc1.level",      "Level",      0.f,    1.f,     0.8f,   0, 0, "%")
@@ -31,3 +31,20 @@ PARAM(FEnvAttack,      "fenv.attack",     "Attack",     0.001f, 10.f,    0.005f,
 PARAM(FEnvDecay,       "fenv.decay",      "Decay",      0.001f, 10.f,    0.4f,   0, 1, "s")
 PARAM(FEnvSustain,     "fenv.sustain",    "Sustain",    0.f,    1.f,     0.3f,   0, 0, "%")
 PARAM(FEnvRelease,     "fenv.release",    "Release",    0.001f, 10.f,    0.4f,   0, 1, "s")
+
+// Stage 3: second oscillator, LFO, effects
+PARAM(Osc2Table,       "osc2.table",      "Table",      0.f,    5.f,     2.f,    1, 0, "")
+PARAM(Osc2Position,    "osc2.position",   "Pos",        0.f,    1.f,     0.5f,   0, 0, "%")
+PARAM(Osc2Octave,      "osc2.octave",     "Octave",     -3.f,   3.f,     0.f,    1, 0, "")
+PARAM(Osc2Detune,      "osc2.detune",     "Detune",     -100.f, 100.f,   7.f,    0, 0, "ct")
+PARAM(Osc2Level,       "osc2.level",      "Level",      0.f,    1.f,     0.f,    0, 0, "%")
+PARAM(LfoRate,         "lfo.rate",        "Rate",       0.05f,  20.f,    4.f,    0, 1, "Hz")
+PARAM(LfoShape,        "lfo.shape",       "Shape",      0.f,    4.f,     0.f,    1, 0, "")
+PARAM(LfoDest,         "lfo.dest",        "Target",     0.f,    3.f,     0.f,    1, 0, "")
+PARAM(LfoDepth,        "lfo.depth",       "Depth",      0.f,    1.f,     0.f,    0, 0, "%")
+PARAM(DelayTime,       "delay.time",      "Time",       0.01f,  2.f,     0.35f,  0, 1, "s")
+PARAM(DelayFeedback,   "delay.feedback",  "Feedback",   0.f,    0.95f,   0.35f,  0, 0, "%")
+PARAM(DelayMix,        "delay.mix",       "Mix",        0.f,    1.f,     0.f,    0, 0, "%")
+PARAM(ReverbSize,      "reverb.size",     "Size",       0.f,    1.f,     0.5f,   0, 0, "%")
+PARAM(ReverbDamp,      "reverb.damp",     "Damping",    0.f,    1.f,     0.4f,   0, 0, "%")
+PARAM(ReverbMix,       "reverb.mix",      "Mix",        0.f,    1.f,     0.15f,  0, 0, "%")
