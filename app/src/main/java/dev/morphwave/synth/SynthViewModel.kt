@@ -329,11 +329,9 @@ class SynthViewModel(app: Application) : AndroidViewModel(app) {
             setMacro(i, if (i < Slots.MACROS) p.macroValues.getOrElse(i) { 0f } else 0f)
         }
         setMorph(p.morphX, p.morphY)
-        // Exact saved values on top of the blend (knob edits made after the last pad move).
-        registry.params.forEach { info ->
-            values[info.id] = Float.NaN  // force resend
-            setParam(info, p.values[info.id])
-        }
+        // Saved values that differ from the blend are knob edits made after the last pad move.
+        // Only those are sent, so stepped params that equal the blend keep morphing smoothly.
+        registry.params.forEach { info -> setParam(info, p.values[info.id]) }
     }
 
     // ---------------------------------------------------------------- audio lifecycle

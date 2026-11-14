@@ -19,11 +19,22 @@ struct BlockContext {
     float modeStart[3] = {1.f, 0.f, 0.f};  // LP/BP/HP mix weights
     float modeInc[3] = {0.f, 0.f, 0.f};
 
-    // LFO: per-sample value already scaled by depth (-depth..+depth), and its routing.
+    // Each oscillator is rendered as up to 4 layers, one per morph corner (its own table and
+    // octave), crossfaded by the corner weights. This makes stepped parameters morph smoothly
+    // instead of switching at the pad's midlines. Outside a morph only layer 0 is used.
+    struct OscLayers {
+        int table[4] = {0, 0, 0, 0};
+        int octave[4] = {0, 0, 0, 0};
+        float weight[4] = {1.f, 0.f, 0.f, 0.f};
+    };
+    OscLayers osc[2];
+
+    // LFO: per-sample value already scaled by depth (-depth..+depth), and how much of it goes to
+    // each destination (weights, so the destination can morph too).
     enum LfoDest { Pitch = 0, Position = 1, Cutoff = 2, Amp = 3 };
     const float* lfo = nullptr;
     float lfoDepth = 0.f;
-    int lfoDest = Pitch;
+    float lfoDestW[4] = {1.f, 0.f, 0.f, 0.f};
 
     // Channel aftertouch 0..1 (ramped across the block): opens the filter up to +2 octaves.
     float pressureStart = 0.f, pressureInc = 0.f;
@@ -32,14 +43,15 @@ struct BlockContext {
 class Voice {
 public:
     void setBank(const WavetableBank* bank) {
-        osc_.setBank(bank);
-        osc2_.setBank(bank);
+        for (auto& slot : osc_)
+            for (auto& o : slot) o.setBank(bank);
     }
 
     void setSampleRate(float sr) {
         sampleRate_ = sr;
-        osc_.setSampleRate(sr);
-        osc2_.setSampleRate(sr);
+        for (auto& slot : osc_)
+            for (auto& o : slot) o.setSampleRate(sr);
+        layerCoef_ = blockCoef(kMaxBlock, 0.01f, sr);
         ampEnv_.setSampleRate(sr);
         filterEnv_.setSampleRate(sr);
         stealStep_ = 1.f / (0.003f * sr);  // 3 ms fade when stolen
@@ -60,8 +72,10 @@ public:
             return;
         }
         if (!isActive()) {
-            osc_.resetPhase(0.0);
-            osc2_.resetPhase(0.0);
+            // All layers start in phase, so crossfading between them is a clean timbre morph.
+            for (auto& slot : osc_)
+                for (auto& o : slot) o.resetPhase(0.0);
+            snapLayers_ = true;
             filter_.reset();
             ampEnv_.reset();
             filterEnv_.reset();
@@ -125,21 +139,29 @@ public:
         // ---- LFO routing (pitch / position use the block's first and last LFO values)
         const float lfoA = ctx.lfo ? ctx.lfo[0] : 0.f;
         const float lfoB = ctx.lfo ? ctx.lfo[n - 1] : 0.f;
-        const bool lfoPitch = ctx.lfoDest == BlockContext::Pitch;
-        const bool lfoPos = ctx.lfoDest == BlockContext::Position;
-        const bool lfoCut = ctx.lfoDest == BlockContext::Cutoff && ctx.lfo;
-        const bool lfoAmp = ctx.lfoDest == BlockContext::Amp && ctx.lfo;
-        const float pitchA = ctx.bendStart + (lfoPitch ? lfoA * 2.f : 0.f);  // vibrato ±2 semitones
-        const float pitchB = ctx.bendEnd + (lfoPitch ? lfoB * 2.f : 0.f);
-        const float posModA = lfoPos ? lfoA * 0.5f : 0.f;
-        const float posModB = lfoPos ? lfoB * 0.5f : 0.f;
+        const float wPitch = ctx.lfoDestW[BlockContext::Pitch];
+        const float wPos = ctx.lfoDestW[BlockContext::Position];
+        const float wCut = ctx.lfo ? ctx.lfoDestW[BlockContext::Cutoff] : 0.f;
+        const float wAmp = ctx.lfo ? ctx.lfoDestW[BlockContext::Amp] : 0.f;
+        const float pitchA = ctx.bendStart + lfoA * 2.f * wPitch;  // vibrato ±2 semitones
+        const float pitchB = ctx.bendEnd + lfoB * 2.f * wPitch;
+        const float posModA = lfoA * 0.5f * wPos;
+        const float posModB = lfoB * 0.5f * wPos;
 
-        // ---- oscillators
+        // ---- oscillators (each as up to 4 crossfaded corner layers)
+        for (int s = 0; s < 2; ++s) {
+            for (int c = 0; c < 4; ++c) {
+                layerW_[s][c].target = ctx.osc[s].weight[c];
+                if (snapLayers_) layerW_[s][c].snap(ctx.osc[s].weight[c]);
+                layerW_[s][c].begin(n, layerCoef_);
+            }
+        }
+        snapLayers_ = false;
         float buf[kMaxBlock] = {};
-        renderOsc(osc_, buf, n, p, ParamId::Osc1Table, ParamId::Osc1Octave, ParamId::Osc1Detune,
-                  ParamId::Osc1Position, ParamId::Osc1Level, pitchA, pitchB, posModA, posModB);
-        renderOsc(osc2_, buf, n, p, ParamId::Osc2Table, ParamId::Osc2Octave, ParamId::Osc2Detune,
-                  ParamId::Osc2Position, ParamId::Osc2Level, pitchA, pitchB, posModA, posModB);
+        renderOsc(0, ctx.osc[0], buf, n, p, ParamId::Osc1Detune, ParamId::Osc1Position, ParamId::Osc1Level,
+                  pitchA, pitchB, posModA, posModB);
+        renderOsc(1, ctx.osc[1], buf, n, p, ParamId::Osc2Detune, ParamId::Osc2Position, ParamId::Osc2Level,
+                  pitchA, pitchB, posModA, posModB);
 
         // ---- per-voice constants for this block
         const float keyOct = (static_cast<float>(note_) - 60.f) / 12.f;
@@ -160,7 +182,7 @@ public:
                         p.at(ParamId::FilterKeyTrack, i) * keyOct +
                         p.at(ParamId::FilterVelocity, i) * (velocity_ - 0.5f) * 3.f +
                         (ctx.pressureStart + ctx.pressureInc * fi) * 2.f;
-            if (lfoCut) oct += ctx.lfo[i] * 4.f;  // ±4 octaves at full depth
+            if (wCut > 0.f) oct += ctx.lfo[i] * 4.f * wCut;  // ±4 octaves at full depth
             const float fc = std::clamp(std::exp2(oct), 16.f, maxCutoff_);
             const float g = std::tan(fc * piOverSr);
             const float res = p.at(ParamId::FilterResonance, i);
@@ -175,7 +197,7 @@ public:
                             f.hp * (ctx.modeStart[2] + ctx.modeInc[2] * fi);
 
             float gain = ae * velAmp;
-            if (lfoAmp) gain *= 1.f - 0.5f * ctx.lfoDepth + 0.5f * ctx.lfo[i];  // tremolo
+            if (wAmp > 0.f) gain *= 1.f - wAmp * (0.5f * ctx.lfoDepth - 0.5f * ctx.lfo[i]);  // tremolo
             if (stealing_) {
                 stealGain_ -= stealStep_;
                 if (stealGain_ <= 0.f) finishSteal();
@@ -189,18 +211,22 @@ public:
 private:
     static float hz(float semis) { return 440.f * std::exp2((semis - 69.f) / 12.f); }
 
-    void renderOsc(WavetableOsc& osc, float* buf, int n, const ParamStore& p, ParamId table, ParamId octave,
+    void renderOsc(int slot, const BlockContext::OscLayers& layers, float* buf, int n, const ParamStore& p,
                    ParamId detune, ParamId position, ParamId level, float pitchA, float pitchB, float posModA,
                    float posModB) {
-        osc.setTable(p.stepped(table));  // keep table state current even when silent
+        for (int c = 0; c < 4; ++c) osc_[slot][c].setTable(layers.table[c]);  // keep state current
         const float levelA = p.start(level), levelB = p.end(level);
         if (levelA <= 0.f && levelB <= 0.f) return;
-        const float base = static_cast<float>(note_) + static_cast<float>(p.stepped(octave)) * 12.f;
-        const float incA = hz(base + p.start(detune) * 0.01f + pitchA) / sampleRate_;
-        const float incB = hz(base + p.end(detune) * 0.01f + pitchB) / sampleRate_;
         const float posA = std::clamp(p.start(position) + posModA, 0.f, 1.f);
         const float posB = std::clamp(p.end(position) + posModB, 0.f, 1.f);
-        osc.render(buf, n, incA, incB, posA, posB, levelA, levelB);
+        for (int c = 0; c < 4; ++c) {
+            const BlockSmoother& w = layerW_[slot][c];
+            if (w.start < 1e-4f && w.end() < 1e-4f) continue;  // silent layer: skip
+            const float base = static_cast<float>(note_) + static_cast<float>(layers.octave[c]) * 12.f;
+            const float incA = hz(base + p.start(detune) * 0.01f + pitchA) / sampleRate_;
+            const float incB = hz(base + p.end(detune) * 0.01f + pitchB) / sampleRate_;
+            osc_[slot][c].render(buf, n, incA, incB, posA, posB, levelA * w.start, levelB * w.end());
+        }
     }
 
     void finishSteal() {
@@ -215,8 +241,10 @@ private:
         if (releasedMeanwhile) release();
     }
 
-    WavetableOsc osc_;
-    WavetableOsc osc2_;
+    WavetableOsc osc_[2][4];      // [oscillator][corner layer]
+    BlockSmoother layerW_[2][4];  // smoothed layer weights (~10 ms)
+    float layerCoef_ = 0.1f;
+    bool snapLayers_ = true;
     SvFilter filter_;
     Adsr ampEnv_;
     Adsr filterEnv_;

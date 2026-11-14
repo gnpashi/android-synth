@@ -75,6 +75,9 @@ private:
         MacroAssign assigns[kMacroAssigns];
     };
 
+    int cornerStepped(int id, int corner) const;
+    void steppedWeights(ParamId pid, float* out, int count) const;
+    void oscLayers(ParamId table, ParamId octave, BlockContext::OscLayers& out) const;
     void handleControlChange(int cc, int value);
     void applyMappedCc(int cc, int value);
     void publishViz();
@@ -89,6 +92,11 @@ private:
     float morphX_ = 0.f, morphY_ = 0.f;
     SpscQueue<UiUpdate, 512> uiUpdates_;
     std::atomic<float> viz_[VizCount] = {};
+
+    float morphW_[kSnapshots] = {1.f, 0.f, 0.f, 0.f};  // corner weights of the last morph
+    bool fromMorph_[kParamCount] = {};  // stepped param currently follows the morph (not a knob edit)
+    BlockSmoother lfoShapeW_[Lfo::kShapes];
+    BlockSmoother lfoDestW_[4];
 
     float snapshots_[kSnapshots][kParamCount];
     MacroSlot macros_[kMacroSlots];

@@ -16,16 +16,18 @@ public:
         smoothCoef_ = 1.f - std::exp(-1.f / (0.0015f * sr));
     }
 
-    // Returns the next value in -1..1.
-    float next(float rateHz, int shape) {
+    static constexpr int kShapes = 5;
+
+    // Returns the next value in -1..1 as a weighted mix of the shapes (weights sum to 1), so the
+    // shape itself can morph.
+    float next(float rateHz, const float* shapeWeights) {
+        const float* w = shapeWeights;
         float v = 0.f;
-        switch (shape) {
-            case Sine: v = std::sin(2.f * static_cast<float>(M_PI) * phase_); break;
-            case Triangle: v = 1.f - 4.f * std::fabs(phase_ - 0.5f); break;
-            case Saw: v = 2.f * phase_ - 1.f; break;
-            case Square: v = phase_ < 0.5f ? 1.f : -1.f; break;
-            default: v = hold_; break;
-        }
+        if (w[Sine] > 0.f) v += w[Sine] * std::sin(2.f * static_cast<float>(M_PI) * phase_);
+        if (w[Triangle] > 0.f) v += w[Triangle] * (1.f - 4.f * std::fabs(phase_ - 0.5f));
+        if (w[Saw] > 0.f) v += w[Saw] * (2.f * phase_ - 1.f);
+        if (w[Square] > 0.f) v += w[Square] * (phase_ < 0.5f ? 1.f : -1.f);
+        if (w[SampleHold] > 0.f) v += w[SampleHold] * hold_;
         phase_ += rateHz / sampleRate_;
         if (phase_ >= 1.f) {
             phase_ -= 1.f;

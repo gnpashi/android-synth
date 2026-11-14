@@ -194,6 +194,70 @@ int main() {
     problems += morphNans > 0 || morphVMin < 3;
     std::printf("non-finite blocks: %d, min voices %d, max sample jump %.3f\n", morphNans, morphVMin, morphJump);
 
+    std::printf("\n== Midline test: A/C = Basic saw, B/D = Sync +1 oct; slow sweep A->B ==\n");
+    {
+        Runner m;
+        auto setCorner = [&](int c, float table, float oct) {
+            for (int id = 0; id < kParamCount; ++id) {
+                Event e;
+                e.type = EventType::SetSnapshotValue;
+                e.data1 = static_cast<uint8_t>(c);
+                e.value = id;
+                e.fvalue = kParamInfo[id].def;
+                if (id == static_cast<int>(ParamId::Osc1Table)) e.fvalue = table;
+                if (id == static_cast<int>(ParamId::Osc1Octave)) e.fvalue = oct;
+                if (id == static_cast<int>(ParamId::Osc1Position)) e.fvalue = 0.66f;
+                if (id == static_cast<int>(ParamId::FilterCutoff)) e.fvalue = 20000.f;
+                if (id == static_cast<int>(ParamId::ReverbMix)) e.fvalue = 0.f;
+                m.send(e);
+            }
+        };
+        setCorner(0, 0, 0);
+        setCorner(2, 0, 0);
+        setCorner(1, 4, 1);
+        setCorner(3, 4, 1);
+        Event mv;
+        mv.type = EventType::SetMorph;
+        m.send(mv);
+        m.note(48, true);
+        m.run(9600);
+        // Brightness per 1024-sample window.
+        std::vector<float> zcr;
+        int window = 0;
+        double diffSq = 0.0, sigSq = 0.0;
+        float prev = 0.f;
+        const int blocks = static_cast<int>(4.f * kSr / kBlock);
+        for (int b = 0; b < blocks; ++b) {
+            mv.fvalue = static_cast<float>(b) / (blocks - 1);
+            mv.fvalue2 = 0.f;
+            m.send(mv);
+            float l[kBlock], rr[kBlock];
+            m.core.renderBlock(l, rr, kBlock);
+            for (float x : l) {
+                diffSq += (x - prev) * (x - prev);
+                sigSq += x * x;
+                prev = x;
+            }
+            if (++window == 16) {
+                // Brightness proxy: RMS of the slope relative to RMS of the signal (x1000).
+                zcr.push_back(sigSq > 0.0 ? static_cast<float>(1000.0 * std::sqrt(diffSq / sigSq)) : 0.f);
+                diffSq = sigSq = 0.0;
+                window = 0;
+            }
+        }
+        float lo = 1e9f, hi = 0.f, step = 0.f;
+        for (size_t i = 0; i < zcr.size(); ++i) {
+            lo = std::min(lo, zcr[i]);
+            hi = std::max(hi, zcr[i]);
+            if (i > 0) step = std::max(step, std::fabs(zcr[i] - zcr[i - 1]));
+        }
+        const float stepPct = hi > lo ? 100.f * step / (hi - lo) : 0.f;
+        const bool bad = stepPct > 20.f;
+        problems += bad;
+        std::printf("brightness range %.0f..%.0f brightness, biggest step between windows %.0f%% of range%s\n",
+                    lo, hi, stepPct, bad ? "   <-- PROBLEM (hard switch)" : "");
+    }
+
     std::printf("\n== MIDI learn + CC mapping test ==\n");
     {
         auto cc = [&](int num, int val) {

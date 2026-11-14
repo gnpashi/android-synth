@@ -14,6 +14,8 @@ SynthCore::SynthCore() {
     modeWeight_[0].snap(1.f);
     modeWeight_[1].snap(0.f);
     modeWeight_[2].snap(0.f);
+    for (int s = 0; s < Lfo::kShapes; ++s) lfoShapeW_[s].snap(s == 0 ? 1.f : 0.f);
+    for (int d = 0; d < 4; ++d) lfoDestW_[d].snap(d == 0 ? 1.f : 0.f);
     for (auto& snap : snapshots_) {
         for (int i = 0; i < kParamCount; ++i) snap[i] = kParamInfo[i].def;
     }
@@ -28,15 +30,66 @@ void SynthCore::applyMorph(float x, float y) {
     for (int c = 1; c < kSnapshots; ++c) {
         if (w[c] > w[nearest]) nearest = c;
     }
+    std::copy(w, w + kSnapshots, morphW_);
     for (int id = 0; id < kParamCount; ++id) {
         if (!isMorphable(id)) continue;
         const ParamInfo& p = kParamInfo[id];
         if (p.stepped) {
+            // The base value (nearest corner) is what the UI shows; the sound itself crossfades
+            // between the corners' values via steppedWeights() / oscLayers().
             params_.setBase(id, snapshots_[nearest][id]);
+            fromMorph_[id] = true;
         } else {
             float n = 0.f;
             for (int c = 0; c < kSnapshots; ++c) n += w[c] * toNormalized(p, snapshots_[c][id]);
             params_.setBase(id, fromNormalized(p, n));
+        }
+    }
+}
+
+int SynthCore::cornerStepped(int id, int corner) const {
+    const ParamInfo& p = kParamInfo[id];
+    float v = snapshots_[corner][id];
+    if (offsets_[id] != 0.f) v = fromNormalized(p, toNormalized(p, v) + offsets_[id]);  // macros still apply
+    return static_cast<int>(std::round(std::clamp(v, p.min, p.max)));
+}
+
+void SynthCore::steppedWeights(ParamId pid, float* out, int count) const {
+    std::fill(out, out + count, 0.f);
+    const int id = static_cast<int>(pid);
+    if (fromMorph_[id]) {
+        for (int c = 0; c < kSnapshots; ++c) {
+            const int v = std::clamp(cornerStepped(id, c), 0, count - 1);
+            out[v] += morphW_[c];
+        }
+    } else {
+        out[std::clamp(params_.stepped(pid), 0, count - 1)] = 1.f;
+    }
+}
+
+void SynthCore::oscLayers(ParamId table, ParamId octave, BlockContext::OscLayers& L) const {
+    const int t = static_cast<int>(table), o = static_cast<int>(octave);
+    if (fromMorph_[t] && fromMorph_[o]) {
+        for (int c = 0; c < kSnapshots; ++c) {
+            L.table[c] = cornerStepped(t, c);
+            L.octave[c] = cornerStepped(o, c);
+            L.weight[c] = morphW_[c];
+        }
+        // Corners with identical table+octave share one layer (saves CPU, keeps phase coherent).
+        for (int c = 1; c < kSnapshots; ++c) {
+            for (int d = 0; d < c; ++d) {
+                if (L.table[d] == L.table[c] && L.octave[d] == L.octave[c]) {
+                    L.weight[d] += L.weight[c];
+                    L.weight[c] = 0.f;
+                    break;
+                }
+            }
+        }
+    } else {
+        for (int c = 0; c < kSnapshots; ++c) {
+            L.table[c] = params_.stepped(table);
+            L.octave[c] = params_.stepped(octave);
+            L.weight[c] = c == 0 ? 1.f : 0.f;
         }
     }
 }
@@ -81,13 +134,32 @@ void SynthCore::renderBlock(float* left, float* right, int n) {
 
     BlockContext ctx;
 
-    // Filter mode is crossfaded (LP/BP/HP weights) so switching never clicks.
-    const int mode = params_.stepped(ParamId::FilterMode);
+    // Stepped parameters are weight distributions so they morph (and switch) without jumps.
+    oscLayers(ParamId::Osc1Table, ParamId::Osc1Octave, ctx.osc[0]);
+    oscLayers(ParamId::Osc2Table, ParamId::Osc2Octave, ctx.osc[1]);
+
+    float modeTarget[3];
+    steppedWeights(ParamId::FilterMode, modeTarget, 3);
     for (int m = 0; m < 3; ++m) {
-        modeWeight_[m].target = m == mode ? 1.f : 0.f;
+        modeWeight_[m].target = modeTarget[m];
         modeWeight_[m].begin(n, coef);
         ctx.modeStart[m] = modeWeight_[m].start;
         ctx.modeInc[m] = modeWeight_[m].inc;
+    }
+    float shapeTarget[Lfo::kShapes];
+    steppedWeights(ParamId::LfoShape, shapeTarget, Lfo::kShapes);
+    float shapeW[Lfo::kShapes];
+    for (int s = 0; s < Lfo::kShapes; ++s) {
+        lfoShapeW_[s].target = shapeTarget[s];
+        lfoShapeW_[s].begin(n, coef);
+        shapeW[s] = lfoShapeW_[s].end();
+    }
+    float destTarget[4];
+    steppedWeights(ParamId::LfoDest, destTarget, 4);
+    for (int d = 0; d < 4; ++d) {
+        lfoDestW_[d].target = destTarget[d];
+        lfoDestW_[d].begin(n, coef);
+        ctx.lfoDestW[d] = lfoDestW_[d].end();
     }
     const float range = static_cast<float>(params_.stepped(ParamId::PitchBendRange));
     ctx.bendStart = bend_.start * range;
@@ -97,14 +169,12 @@ void SynthCore::renderBlock(float* left, float* right, int n) {
 
     // LFO (global). The mod wheel adds depth on top of the Depth knob.
     float lfoBuf[kMaxBlock];
-    const int shape = params_.stepped(ParamId::LfoShape);
     for (int i = 0; i < n; ++i) {
         const float depth = std::min(1.f, params_.at(ParamId::LfoDepth, i) + modWheel_.at(i));
-        lfoBuf[i] = lfo_.next(params_.at(ParamId::LfoRate, i), shape) * depth;
+        lfoBuf[i] = lfo_.next(params_.at(ParamId::LfoRate, i), shapeW) * depth;
     }
     ctx.lfo = lfoBuf;
     ctx.lfoDepth = std::min(1.f, params_.end(ParamId::LfoDepth) + modWheel_.end());
-    ctx.lfoDest = params_.stepped(ParamId::LfoDest);
 
     int active = 0;
     for (Voice& v : voices_) {
@@ -172,6 +242,7 @@ void SynthCore::handleEvent(const Event& e) {
             break;
         case EventType::SetParam:
             params_.setBase(e.value, e.fvalue);
+            if (e.value >= 0 && e.value < kParamCount) fromMorph_[e.value] = false;  // knob edit wins
             lastParamId_.store(e.value, std::memory_order_relaxed);
             break;
         case EventType::SetSnapshotValue:
@@ -248,6 +319,7 @@ void SynthCore::applyMappedCc(int cc, int value) {
         case kTargetParam:
             if (m.id < 0 || m.id >= kParamCount) return;
             params_.setBase(m.id, fromNormalized(kParamInfo[m.id], v));
+            fromMorph_[m.id] = false;
             u.kind = UiUpdate::Param;
             u.value = params_.base(m.id);
             break;
