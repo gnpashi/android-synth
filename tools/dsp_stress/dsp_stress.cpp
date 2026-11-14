@@ -142,6 +142,58 @@ int main() {
                 r.core.nonFiniteStage(),
                 r.core.lastParamId() >= 0 ? kParamInfo[r.core.lastParamId()].key : "-", peak);
 
-    std::printf("\n%s (%d problem rows)\n", problems ? "FAILED" : "PASSED", problems);
+    std::printf("\n== Morph + macro test: random corners, circling the pad, macros and holds ==\n");
+    r.resetAll();
+    for (int c = 0; c < SynthCore::kSnapshots; ++c) {
+        for (int id = 0; id < kParamCount; ++id) {
+            Event e;
+            e.type = EventType::SetSnapshotValue;
+            e.data1 = static_cast<uint8_t>(c);
+            e.value = id;
+            e.fvalue = id == static_cast<int>(ParamId::MasterVolume) ? kParamInfo[id].def
+                                                                     : valueAt(kParamInfo[id], u(rng));
+            r.send(e);
+        }
+    }
+    for (int slot = 0; slot < SynthCore::kMacroSlots; ++slot) {
+        for (int k = 0; k < 4; ++k) {
+            Event e;
+            e.type = EventType::SetMacroAssign;
+            e.data1 = static_cast<uint8_t>(slot);
+            e.data2 = static_cast<uint8_t>(k);
+            e.value = 1 + static_cast<int>(u(rng) * (kParamCount - 1)) % (kParamCount - 1);
+            e.fvalue = u(rng) * 2.f - 1.f;
+            r.send(e);
+        }
+    }
+    r.note(48, true);
+    r.note(60, true);
+    r.note(67, true);
+    const int morphNanBefore = r.core.nonFiniteCount();
+    int morphVMin = 99;
+    float morphJump = 0;
+    for (int b = 0; b < static_cast<int>(30.f * kSr / kBlock); ++b) {
+        const float t = static_cast<float>(b) / 750.f;  // ~1 revolution per second
+        Event m;
+        m.type = EventType::SetMorph;
+        m.fvalue = 0.5f + 0.5f * std::cos(t * 6.283f);
+        m.fvalue2 = 0.5f + 0.5f * std::sin(t * 6.283f * 0.7f);
+        r.send(m);
+        if (b % 16 == 0) {
+            Event mac;
+            mac.type = EventType::SetMacro;
+            mac.data1 = static_cast<uint8_t>(b / 16 % SynthCore::kMacroSlots);
+            mac.fvalue = mac.data1 >= 4 ? static_cast<float>((b / 128) % 2) : u(rng);
+            r.send(mac);
+        }
+        const BlockStats s = r.block();
+        morphJump = std::max(morphJump, s.maxJump);
+        morphVMin = std::min(morphVMin, r.core.activeVoices());
+    }
+    const int morphNans = r.core.nonFiniteCount() - morphNanBefore;
+    problems += morphNans > 0 || morphVMin < 3;
+    std::printf("non-finite blocks: %d, min voices %d, max sample jump %.3f\n", morphNans, morphVMin, morphJump);
+
+    std::printf("\n%s (%d problems)\n", problems ? "FAILED" : "PASSED", problems);
     return problems ? 1 : 0;
 }

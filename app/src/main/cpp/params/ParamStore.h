@@ -8,24 +8,38 @@
 
 namespace mw {
 
-// Owned by the audio thread. Every parameter has a target set from events and a smoothed value
-// that DSP code reads per sample via at(id, i).
+// Owned by the audio thread. Each parameter has:
+//   base   - set by the UI knobs or by the morph pad
+//   offset - sum of macro / hold contributions, in normalized (knob) space
+//   target - fromNormalized(toNormalized(base) + offset), approached by a smoother
+// DSP code reads the smoothed value per sample via at(id, i).
 class ParamStore {
 public:
     ParamStore() {
-        for (int i = 0; i < kParamCount; ++i) s_[i].snap(kParamInfo[i].def);
+        for (int i = 0; i < kParamCount; ++i) {
+            base_[i] = kParamInfo[i].def;
+            offset_[i] = 0.f;
+            s_[i].snap(kParamInfo[i].def);
+        }
     }
 
     void setSampleRate(float sr) { sampleRate_ = sr; }
 
-    void setTarget(int id, float v) {
+    void setBase(int id, float v) {
         if (id < 0 || id >= kParamCount) return;
-        const ParamInfo& info = kParamInfo[id];
-        v = std::clamp(v, info.min, info.max);
-        if (info.stepped) {
-            s_[id].snap(std::round(v));
-        } else {
-            s_[id].target = v;
+        base_[id] = std::clamp(v, kParamInfo[id].min, kParamInfo[id].max);
+        apply(id);
+    }
+
+    float base(int id) const { return base_[id]; }
+
+    // Replaces all macro offsets at once (normalized units).
+    void setOffsets(const float* offsets) {
+        for (int i = 0; i < kParamCount; ++i) {
+            if (offsets[i] != offset_[i]) {
+                offset_[i] = offsets[i];
+                apply(i);
+            }
         }
     }
 
@@ -40,8 +54,21 @@ public:
     int stepped(ParamId id) const { return static_cast<int>(s_[static_cast<int>(id)].current); }
 
 private:
+    void apply(int id) {
+        const ParamInfo& info = kParamInfo[id];
+        float v = base_[id];
+        if (offset_[id] != 0.f) v = fromNormalized(info, toNormalized(info, v) + offset_[id]);
+        if (info.stepped) {
+            s_[id].snap(std::round(v));
+        } else {
+            s_[id].target = v;
+        }
+    }
+
     static constexpr float kTauSeconds = 0.012f;
     float sampleRate_ = 48000.f;
+    float base_[kParamCount];
+    float offset_[kParamCount];
     BlockSmoother s_[kParamCount];
 };
 

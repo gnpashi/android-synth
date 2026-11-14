@@ -14,7 +14,42 @@ SynthCore::SynthCore() {
     modeWeight_[0].snap(1.f);
     modeWeight_[1].snap(0.f);
     modeWeight_[2].snap(0.f);
+    for (auto& snap : snapshots_) {
+        for (int i = 0; i < kParamCount; ++i) snap[i] = kParamInfo[i].def;
+    }
     prepare(48000.f);
+}
+
+void SynthCore::applyMorph(float x, float y) {
+    x = std::clamp(x, 0.f, 1.f);
+    y = std::clamp(y, 0.f, 1.f);
+    const float w[kSnapshots] = {(1.f - x) * (1.f - y), x * (1.f - y), (1.f - x) * y, x * y};
+    int nearest = 0;
+    for (int c = 1; c < kSnapshots; ++c) {
+        if (w[c] > w[nearest]) nearest = c;
+    }
+    for (int id = 0; id < kParamCount; ++id) {
+        if (!isMorphable(id)) continue;
+        const ParamInfo& p = kParamInfo[id];
+        if (p.stepped) {
+            params_.setBase(id, snapshots_[nearest][id]);
+        } else {
+            float n = 0.f;
+            for (int c = 0; c < kSnapshots; ++c) n += w[c] * toNormalized(p, snapshots_[c][id]);
+            params_.setBase(id, fromNormalized(p, n));
+        }
+    }
+}
+
+void SynthCore::recomputeMacroOffsets() {
+    std::fill(offsets_, offsets_ + kParamCount, 0.f);
+    for (const MacroSlot& slot : macros_) {
+        if (slot.value == 0.f) continue;
+        for (const MacroAssign& a : slot.assigns) {
+            if (a.param >= 0 && a.param < kParamCount) offsets_[a.param] += slot.value * a.amount;
+        }
+    }
+    params_.setOffsets(offsets_);
 }
 
 void SynthCore::prepare(float sampleRate) {
@@ -140,8 +175,28 @@ void SynthCore::handleEvent(const Event& e) {
             }
             break;
         case EventType::SetParam:
-            params_.setTarget(e.value, e.fvalue);
+            params_.setBase(e.value, e.fvalue);
             lastParamId_.store(e.value, std::memory_order_relaxed);
+            break;
+        case EventType::SetSnapshotValue:
+            if (e.data1 < kSnapshots && e.value >= 0 && e.value < kParamCount) {
+                snapshots_[e.data1][e.value] = e.fvalue;
+            }
+            break;
+        case EventType::SetMorph: applyMorph(e.fvalue, e.fvalue2); break;
+        case EventType::SetMacro:
+            if (e.data1 < kMacroSlots) {
+                macros_[e.data1].value = std::clamp(e.fvalue, 0.f, 1.f);
+                recomputeMacroOffsets();
+            }
+            break;
+        case EventType::SetMacroAssign:
+            if (e.data1 < kMacroSlots && e.data2 < kMacroAssigns) {
+                MacroAssign& a = macros_[e.data1].assigns[e.data2];
+                a.param = e.value;
+                a.amount = std::clamp(e.fvalue, -1.f, 1.f);
+                recomputeMacroOffsets();
+            }
             break;
         case EventType::AllNotesOff: allNotesOff(); break;
     }

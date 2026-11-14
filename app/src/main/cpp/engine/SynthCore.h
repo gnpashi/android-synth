@@ -19,6 +19,9 @@ namespace mw {
 class SynthCore {
 public:
     static constexpr int kVoices = 8;
+    static constexpr int kSnapshots = 4;     // morph pad corners: A=top-left, B=top-right, C=bottom-left, D=bottom-right
+    static constexpr int kMacroSlots = 8;    // 0-3 macro knobs, 4-7 hold buttons
+    static constexpr int kMacroAssigns = 8;  // parameters per slot
 
     SynthCore();
 
@@ -48,6 +51,21 @@ private:
     void allNotesOff();
     static bool allFinite(const float* x, int n);
     void reportNonFinite(int stage);
+    void applyMorph(float x, float y);
+    void recomputeMacroOffsets();
+
+    struct MacroAssign {
+        int param = -1;
+        float amount = 0.f;  // normalized offset at full macro value, -1..1
+    };
+    struct MacroSlot {
+        float value = 0.f;
+        MacroAssign assigns[kMacroAssigns];
+    };
+
+    float snapshots_[kSnapshots][kParamCount];
+    MacroSlot macros_[kMacroSlots];
+    float offsets_[kParamCount] = {};
 
     WavetableBank bank_;
     ParamStore params_;

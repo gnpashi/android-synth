@@ -21,6 +21,15 @@ object NativeEngine {
     external fun nativeNoteOn(note: Int, velocity: Int)
     external fun nativeNoteOff(note: Int)
     external fun nativeAllNotesOff()
+
+    /** values indexed by param id. corner: 0=A top-left, 1=B top-right, 2=C bottom-left, 3=D bottom-right */
+    external fun nativeSetSnapshot(corner: Int, values: FloatArray)
+    /** Applies the blend of the 4 snapshots at (x, y), both 0..1. */
+    external fun nativeSetMorph(x: Float, y: Float)
+    /** slot 0-3 = macro knobs, 4-7 = hold buttons; value 0..1 */
+    external fun nativeSetMacro(slot: Int, value: Float)
+    /** paramId -1 clears the assignment; amount is a normalized offset -1..1 */
+    external fun nativeSetMacroAssign(slot: Int, index: Int, paramId: Int, amount: Float)
     external fun nativeGetParamTable(): String
     external fun nativeGetWavetableNames(): Array<String>
     external fun nativeGetStats(): FloatArray

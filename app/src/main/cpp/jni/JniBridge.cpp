@@ -2,6 +2,7 @@
 
 #include <jni.h>
 
+#include <algorithm>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -54,6 +55,47 @@ JNIEXPORT void JNICALL JNI_FN(nativeNoteOff)(JNIEnv*, jobject, jint note) {
     mw::Event e;
     e.type = mw::EventType::NoteOff;
     e.data1 = static_cast<uint8_t>(note & 0x7F);
+    engine()->pushUiEvent(e);
+}
+
+JNIEXPORT void JNICALL JNI_FN(nativeSetSnapshot)(JNIEnv* env, jobject, jint corner, jfloatArray values) {
+    const jsize n = std::min<jsize>(env->GetArrayLength(values), mw::kParamCount);
+    jfloat* v = env->GetFloatArrayElements(values, nullptr);
+    for (jsize i = 0; i < n; ++i) {
+        mw::Event e;
+        e.type = mw::EventType::SetSnapshotValue;
+        e.data1 = static_cast<uint8_t>(corner);
+        e.value = i;
+        e.fvalue = v[i];
+        engine()->pushUiEvent(e);
+    }
+    env->ReleaseFloatArrayElements(values, v, JNI_ABORT);
+}
+
+JNIEXPORT void JNICALL JNI_FN(nativeSetMorph)(JNIEnv*, jobject, jfloat x, jfloat y) {
+    mw::Event e;
+    e.type = mw::EventType::SetMorph;
+    e.fvalue = x;
+    e.fvalue2 = y;
+    engine()->pushUiEvent(e);
+}
+
+JNIEXPORT void JNICALL JNI_FN(nativeSetMacro)(JNIEnv*, jobject, jint slot, jfloat value) {
+    mw::Event e;
+    e.type = mw::EventType::SetMacro;
+    e.data1 = static_cast<uint8_t>(slot);
+    e.fvalue = value;
+    engine()->pushUiEvent(e);
+}
+
+JNIEXPORT void JNICALL JNI_FN(nativeSetMacroAssign)(JNIEnv*, jobject, jint slot, jint index, jint paramId,
+                                                    jfloat amount) {
+    mw::Event e;
+    e.type = mw::EventType::SetMacroAssign;
+    e.data1 = static_cast<uint8_t>(slot);
+    e.data2 = static_cast<uint8_t>(index);
+    e.value = paramId;
+    e.fvalue = amount;
     engine()->pushUiEvent(e);
 }
 

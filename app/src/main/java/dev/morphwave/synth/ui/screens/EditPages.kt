@@ -17,6 +17,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.morphwave.synth.SynthViewModel
+import androidx.compose.foundation.layout.fillMaxHeight
+import dev.morphwave.synth.ui.components.MacroEditor
 import dev.morphwave.synth.ui.components.ParamKnob
 import dev.morphwave.synth.ui.components.Section
 import dev.morphwave.synth.ui.components.knobSizeFor
@@ -83,23 +85,28 @@ fun OscillatorPage(vm: SynthViewModel) {
 @Composable
 fun ModulationPage(vm: SynthViewModel) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val size = knobSizeFor(maxWidth, maxHeight, rows = 1, maxPerRow = 6, sectionsPerRow = 1)
-        Column(
-            Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Section("LFO") {
-                K(vm, "lfo.rate", size, format = { if (it < 10f) "%.2f Hz".format(it) else "%.1f Hz".format(it) })
-                K(vm, "lfo.shape", size, format = { LFO_SHAPES.getOrElse(it.toInt()) { "?" } })
-                K(vm, "lfo.dest", size, format = { LFO_TARGETS.getOrElse(it.toInt()) { "?" } })
-                K(vm, "lfo.depth", size)
+        val size = knobSizeFor(maxWidth * 0.3f, maxHeight - 20.dp, rows = 2, maxPerRow = 2, sectionsPerRow = 1)
+        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                Modifier.fillMaxHeight(),
+                verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Section("LFO") {
+                    Column {
+                        Row {
+                            K(vm, "lfo.rate", size,
+                                format = { if (it < 10f) "%.2f Hz".format(it) else "%.1f Hz".format(it) })
+                            K(vm, "lfo.shape", size, format = { LFO_SHAPES.getOrElse(it.toInt()) { "?" } })
+                        }
+                        Row {
+                            K(vm, "lfo.dest", size, format = { LFO_TARGETS.getOrElse(it.toInt()) { "?" } })
+                            K(vm, "lfo.depth", size)
+                        }
+                    }
+                }
             }
-            Text(
-                "Mod wheel adds LFO depth · Aftertouch opens the filter",
-                color = SynthColors.TextDim,
-                fontSize = 13.sp,
-            )
+            MacroEditor(vm, Modifier.weight(1f).fillMaxHeight())
         }
     }
 }
