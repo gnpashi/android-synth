@@ -63,13 +63,14 @@ JNIEXPORT void JNICALL JNI_FN(nativeAllNotesOff)(JNIEnv*, jobject) {
     engine()->pushUiEvent(e);
 }
 
-// One line per parameter: id \t key \t name \t min \t max \t default \t stepped
+// One line per parameter: id \t key \t name \t min \t max \t default \t stepped \t curve \t unit
 JNIEXPORT jstring JNICALL JNI_FN(nativeGetParamTable)(JNIEnv* env, jobject) {
     std::string out;
     for (int i = 0; i < mw::kParamCount; ++i) {
         const mw::ParamInfo& p = mw::kParamInfo[i];
         out += std::to_string(i) + '\t' + p.key + '\t' + p.name + '\t' + std::to_string(p.min) + '\t' +
-               std::to_string(p.max) + '\t' + std::to_string(p.def) + '\t' + (p.stepped ? "1" : "0") + '\n';
+               std::to_string(p.max) + '\t' + std::to_string(p.def) + '\t' + (p.stepped ? "1" : "0") + '\t' +
+               std::to_string(p.curve) + '\t' + p.unit + '\n';
     }
     return env->NewStringUTF(out.c_str());
 }
@@ -90,7 +91,8 @@ JNIEXPORT jfloatArray JNICALL JNI_FN(nativeGetStats)(JNIEnv* env, jobject) {
     const mw::EngineStats s = engine()->stats();
     const float values[] = {s.sampleRate, s.framesPerBurst, s.bufferSize, s.bufferCapacity,
                             s.exclusive,  s.aaudio,         s.latencyMs,  s.xruns,
-                            s.cpuLoad,    s.midiEvents,     s.activeNote, s.running};
+                            s.cpuLoad,    s.midiEvents,     s.activeNote, s.running,
+                            s.activeVoices};
     constexpr jsize n = sizeof(values) / sizeof(values[0]);
     jfloatArray arr = env->NewFloatArray(n);
     env->SetFloatArrayRegion(arr, 0, n, values);

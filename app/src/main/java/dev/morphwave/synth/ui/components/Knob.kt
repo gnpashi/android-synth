@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -22,17 +23,22 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.morphwave.synth.engine.ParamInfo
 import dev.morphwave.synth.ui.SynthColors
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
 
 private const val START_ANGLE = 135f
 private const val SWEEP = 270f
+
+/** Height a knob needs beyond its dial for the label underneath. */
+val KnobLabelHeight = 24.dp
 
 /**
  * Large touch knob. Drag up/right to increase, down/left to decrease (one full sweep ≈ 220 dp).
@@ -46,18 +52,19 @@ fun Knob(
     onChange: (Float) -> Unit,
     onReset: () -> Unit,
     modifier: Modifier = Modifier,
-    size: Dp = 112.dp,
+    size: Dp = 96.dp,
     bipolar: Boolean = false,
 ) {
     val current by rememberUpdatedState(normalized)
     val change by rememberUpdatedState(onChange)
     val reset by rememberUpdatedState(onReset)
     var acc by remember { mutableFloatStateOf(0f) }
+    val valueSize = (size.value * 0.15f).coerceIn(11f, 16f).sp
 
     Column(
-        modifier = modifier,
+        modifier = modifier.width(size + 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Box(
             modifier = Modifier
@@ -86,7 +93,7 @@ fun Knob(
                 if (bipolar) {
                     val mid = START_ANGLE + SWEEP / 2f
                     val end = START_ANGLE + SWEEP * v
-                    drawArc(SynthColors.Accent, min(mid, end), kotlin.math.abs(end - mid), false,
+                    drawArc(SynthColors.Accent, min(mid, end), abs(end - mid), false,
                         topLeft, arcSize, style = Stroke(stroke, cap = StrokeCap.Round))
                 } else {
                     drawArc(SynthColors.Accent, START_ANGLE, SWEEP * v, false, topLeft, arcSize,
@@ -97,15 +104,22 @@ fun Knob(
                 val c = center
                 drawLine(
                     SynthColors.Text,
-                    start = Offset(c.x + (r * 0.35f) * cos(angle).toFloat(), c.y + (r * 0.35f) * sin(angle).toFloat()),
-                    end = Offset(c.x + (r * 0.78f) * cos(angle).toFloat(), c.y + (r * 0.78f) * sin(angle).toFloat()),
+                    start = Offset(c.x + (r * 0.55f) * cos(angle).toFloat(), c.y + (r * 0.55f) * sin(angle).toFloat()),
+                    end = Offset(c.x + (r * 0.85f) * cos(angle).toFloat(), c.y + (r * 0.85f) * sin(angle).toFloat()),
                     strokeWidth = stroke * 0.55f,
                     cap = StrokeCap.Round,
                 )
             }
-            Text(valueText, color = SynthColors.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                valueText,
+                color = SynthColors.Text,
+                fontSize = valueSize,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Clip,
+            )
         }
-        Text(label, color = SynthColors.TextDim, fontSize = 14.sp)
+        Text(label, color = SynthColors.TextDim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -116,9 +130,9 @@ fun ParamKnob(
     value: Float,
     onValue: (Float) -> Unit,
     modifier: Modifier = Modifier,
-    size: Dp = 112.dp,
+    size: Dp = 96.dp,
     label: String = info.name,
-    format: (Float) -> String = { defaultFormat(info, it) },
+    format: (Float) -> String = { formatParam(info, it) },
 ) {
     Knob(
         label = label,
@@ -128,13 +142,20 @@ fun ParamKnob(
         onReset = { onValue(info.default) },
         modifier = modifier,
         size = size,
-        bipolar = info.min < 0f && info.max > 0f,
+        bipolar = info.bipolar,
     )
 }
 
-fun defaultFormat(info: ParamInfo, v: Float): String = when {
-    info.stepped -> v.toInt().let { if (info.min < 0 && it > 0) "+$it" else "$it" }
-    info.max - info.min > 20f -> "%.0f".format(v)
-    info.max <= 1f && info.min >= 0f -> "%.0f%%".format(v * 100f)
+fun formatParam(info: ParamInfo, v: Float): String = when {
+    info.unit == "st" -> "±%.0f".format(v)
+    info.stepped ->v.toInt().let { if (info.bipolar && it > 0) "+$it" else "$it" }
+    info.unit == "%" -> if (info.bipolar) "%+.0f%%".format(v * 100f) else "%.0f%%".format(v * 100f)
+    info.unit == "s" -> when {
+        v < 0.995f -> "%.0f ms".format(v * 1000f)
+        v < 9.95f -> "%.2f s".format(v)
+        else -> "%.1f s".format(v)
+    }
+    info.unit == "Hz" -> if (v >= 1000f) "%.1fk".format(v / 1000f) else "%.0f Hz".format(v)
+    info.unit == "ct" -> "%+.0f ct".format(v)
     else -> "%.2f".format(v)
 }

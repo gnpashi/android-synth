@@ -14,6 +14,7 @@ data class EngineStats(
     val midiEvents: Int = 0,
     val activeNote: Int = -1,
     val running: Boolean = false,
+    val activeVoices: Int = 0,
 ) {
     /** Buffer latency only (what we control); the hardware adds a little on top. */
     val bufferMs: Float get() = if (sampleRate > 0) bufferSize * 1000f / sampleRate else 0f
@@ -32,6 +33,7 @@ data class EngineStats(
             midiEvents = a[9].toInt(),
             activeNote = a[10].toInt(),
             running = a[11] > 0.5f,
+            activeVoices = a[12].toInt(),
         )
     }
 }

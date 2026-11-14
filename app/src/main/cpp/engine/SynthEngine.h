@@ -7,7 +7,7 @@
 #include <mutex>
 
 #include "Event.h"
-#include "MonoVoice.h"
+#include "Voice.h"
 #include "dsp/Smoother.h"
 #include "dsp/Wavetable.h"
 #include "midi/MidiReader.h"
@@ -29,6 +29,7 @@ struct EngineStats {
     float midiEvents = 0;
     float activeNote = -1;
     float running = 0;
+    float activeVoices = 0;
 };
 
 class SynthEngine : public oboe::AudioStreamDataCallback, public oboe::AudioStreamErrorCallback {
@@ -57,26 +58,29 @@ private:
     void handleEvent(const Event& e);
     void noteOn(int note, int velocity);
     void noteOff(int note);
+    void setSustain(bool on);
     void allNotesOff();
     void renderBlock(float* mono, int n);
 
+    static constexpr int kVoices = 8;
+
     WavetableBank bank_;
     ParamStore params_;
-    MonoVoice voice_;
+    Voice voices_[kVoices];
 
     SpscQueue<Event, 1024> uiQueue_;
     MidiQueue midiQueue_;
     MidiReader midiReader_{midiQueue_};
 
     // Audio-thread state
-    static constexpr int kMaxHeld = 16;
-    int held_[kMaxHeld] = {};
-    int heldCount_ = 0;
+    uint32_t ageCounter_ = 0;
     bool sustain_ = false;
     BlockSmoother bend_;      // -1..1
     BlockSmoother modWheel_;  // 0..1
+    BlockSmoother modeWeight_[3];
     float pressure_ = 0.f;
     float sampleRate_ = 48000.f;
+    std::atomic<int> activeVoices_{0};
 
     // Stream management (non-audio threads)
     std::mutex streamMutex_;

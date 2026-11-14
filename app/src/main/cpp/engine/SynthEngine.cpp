@@ -1,4 +1,4 @@
-#include "SynthEngine.h"
+﻿#include "SynthEngine.h"
 
 #include <android/log.h>
 
@@ -20,9 +20,12 @@ SynthEngine::SynthEngine() {
     bank_.build();
     const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     LOGI("Built %d wavetables in %.1f ms", bank_.size(), ms);
-    voice_.setBank(&bank_);
+    for (Voice& v : voices_) v.setBank(&bank_);
     bend_.snap(0.f);
     modWheel_.snap(0.f);
+    modeWeight_[0].snap(1.f);
+    modeWeight_[1].snap(0.f);
+    modeWeight_[2].snap(0.f);
     prepare(48000.f);
 }
 
@@ -104,7 +107,7 @@ void SynthEngine::prepare(float sampleRate) {
     // Only called while no stream is running.
     sampleRate_ = sampleRate;
     params_.setSampleRate(sampleRate);
-    voice_.setSampleRate(sampleRate);
+    for (Voice& v : voices_) v.setSampleRate(sampleRate);
 }
 
 EngineStats SynthEngine::stats() {
@@ -112,6 +115,7 @@ EngineStats SynthEngine::stats() {
     s.cpuLoad = cpuLoad_.load(std::memory_order_relaxed);
     s.midiEvents = static_cast<float>(midiReader_.eventCount());
     s.activeNote = static_cast<float>(activeNote_.load(std::memory_order_relaxed));
+    s.activeVoices = static_cast<float>(activeVoices_.load(std::memory_order_relaxed));
     std::lock_guard<std::mutex> lock(streamMutex_);
     if (!stream_) return s;
     s.running = 1;
@@ -139,10 +143,10 @@ oboe::DataCallbackResult SynthEngine::onAudioReady(oboe::AudioStream* stream, vo
 
     auto* out = static_cast<float*>(audioData);
     const int channels = stream->getChannelCount();
-    float mono[MonoVoice::kMaxBlock];
+    float mono[kMaxBlock];
     int done = 0;
     while (done < numFrames) {
-        const int n = std::min(MonoVoice::kMaxBlock, numFrames - done);
+        const int n = std::min(kMaxBlock, numFrames - done);
         renderBlock(mono, n);
         float* dst = out + static_cast<size_t>(done) * channels;
         for (int i = 0; i < n; ++i) {
@@ -166,13 +170,32 @@ void SynthEngine::renderBlock(float* mono, int n) {
     bend_.begin(n, coef);
     modWheel_.begin(n, coef);
 
+    // Filter mode is crossfaded (LP/BP/HP weights) so switching never clicks.
+    const int mode = params_.stepped(ParamId::FilterMode);
+    BlockContext ctx;
+    for (int m = 0; m < 3; ++m) {
+        modeWeight_[m].target = m == mode ? 1.f : 0.f;
+        modeWeight_[m].begin(n, coef);
+        ctx.modeStart[m] = modeWeight_[m].start;
+        ctx.modeInc[m] = modeWeight_[m].inc;
+    }
     const float range = static_cast<float>(params_.stepped(ParamId::PitchBendRange));
-    voice_.render(mono, n, params_, bend_.start * range, bend_.end() * range, modWheel_.end());
+    ctx.bendStart = bend_.start * range;
+    ctx.bendEnd = bend_.end() * range;
+    ctx.modWheel = modWheel_.end();
+
+    int active = 0;
+    for (Voice& v : voices_) {
+        if (!v.isActive()) continue;
+        v.render(mono, n, params_, ctx);
+        ++active;
+    }
+    activeVoices_.store(active, std::memory_order_relaxed);
 
     for (int i = 0; i < n; ++i) {
         const float v = params_.at(ParamId::MasterVolume, i);
-        const float x = mono[i] * v * v;  // perceptual volume curve
-        mono[i] = std::tanh(x);           // soft safety clip
+        const float x = mono[i] * v * v * 0.5f;  // perceptual volume curve + polyphony headroom
+        mono[i] = std::tanh(x);                  // soft safety clip
     }
 }
 
@@ -187,15 +210,10 @@ void SynthEngine::handleEvent(const Event& e) {
         case EventType::ControlChange:
             switch (e.data1) {
                 case 1: modWheel_.target = e.data2 / 127.f; break;
-                case 64: {
-                    const bool on = e.data2 >= 64;
-                    if (sustain_ && !on && heldCount_ == 0) voice_.release();
-                    sustain_ = on;
-                    break;
-                }
+                case 64: setSustain(e.data2 >= 64); break;
                 case 120:  // all sound off
                     allNotesOff();
-                    voice_.kill();
+                    for (Voice& v : voices_) v.kill();
                     break;
                 case 123: allNotesOff(); break;
                 default: break;
@@ -206,47 +224,67 @@ void SynthEngine::handleEvent(const Event& e) {
     }
 }
 
+// ---------------------------------------------------------------- voice allocation
+
 void SynthEngine::noteOn(int note, int velocity) {
-    // Remove if already held, then push to top (last-note priority).
-    for (int i = 0; i < heldCount_; ++i) {
-        if (held_[i] == note) {
-            std::copy(held_ + i + 1, held_ + heldCount_, held_ + i);
-            --heldCount_;
-            break;
+    const uint32_t age = ++ageCounter_;
+    activeNote_.store(note, std::memory_order_relaxed);
+
+    // 1. Same key still sounding (released, sustained or stealing): retrigger that voice.
+    for (Voice& v : voices_) {
+        if (v.isActive() && v.note() == note) {
+            v.start(note, velocity, age);
+            return;
         }
     }
-    if (heldCount_ == kMaxHeld) {
-        std::copy(held_ + 1, held_ + heldCount_, held_);
-        --heldCount_;
+    // 2. A free voice.
+    for (Voice& v : voices_) {
+        if (!v.isActive()) {
+            v.start(note, velocity, age);
+            return;
+        }
     }
-    const bool wasHeld = heldCount_ > 0;
-    held_[heldCount_++] = note;
-    voice_.noteOn(note, velocity, !wasHeld);
-    activeNote_.store(note, std::memory_order_relaxed);
+    // 3. Steal: oldest releasing voice, else oldest sustained-only voice, else oldest held voice.
+    Voice* victim = nullptr;
+    auto pick = [&](auto pred) {
+        for (Voice& v : voices_) {
+            if (pred(v) && (!victim || v.age() < victim->age())) victim = &v;
+        }
+    };
+    pick([](const Voice& v) { return v.isReleasing(); });
+    if (!victim) pick([](const Voice& v) { return !v.held(); });
+    if (!victim) pick([](const Voice&) { return true; });
+    victim->steal(note, velocity, age);
 }
 
 void SynthEngine::noteOff(int note) {
-    for (int i = 0; i < heldCount_; ++i) {
-        if (held_[i] == note) {
-            std::copy(held_ + i + 1, held_ + heldCount_, held_ + i);
-            --heldCount_;
-            break;
+    for (Voice& v : voices_) {
+        if (v.isActive() && v.note() == note && v.held()) {
+            if (sustain_) {
+                v.setHeld(false);
+                v.setSustained(true);
+            } else {
+                v.release();
+            }
         }
     }
-    if (heldCount_ > 0) {
-        const int top = held_[heldCount_ - 1];
-        if (top != voice_.note()) voice_.noteOn(top, 100, false);  // legato back to held note
-        activeNote_.store(top, std::memory_order_relaxed);
-    } else if (!sustain_) {
-        voice_.release();
-        activeNote_.store(-1, std::memory_order_relaxed);
+    if (activeNote_.load(std::memory_order_relaxed) == note) activeNote_.store(-1, std::memory_order_relaxed);
+}
+
+void SynthEngine::setSustain(bool on) {
+    if (sustain_ && !on) {
+        for (Voice& v : voices_) {
+            if (v.sustained() && !v.held()) v.release();
+        }
     }
+    sustain_ = on;
 }
 
 void SynthEngine::allNotesOff() {
-    heldCount_ = 0;
     sustain_ = false;
-    voice_.release();
+    for (Voice& v : voices_) {
+        if (v.isActive()) v.release();
+    }
     activeNote_.store(-1, std::memory_order_relaxed);
 }
 

@@ -1,4 +1,4 @@
-package dev.morphwave.synth
+﻿package dev.morphwave.synth
 
 import android.os.Bundle
 import android.os.PowerManager
@@ -10,7 +10,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import dev.morphwave.synth.ui.MorphwaveTheme
-import dev.morphwave.synth.ui.screens.TestScreen
+import dev.morphwave.synth.ui.screens.MainScreen
 
 class MainActivity : ComponentActivity() {
 
@@ -31,7 +31,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             MorphwaveTheme {
-                TestScreen(vm)
+                MainScreen(vm)
             }
         }
     }
