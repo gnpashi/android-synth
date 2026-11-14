@@ -5,6 +5,8 @@ import android.util.Log
 import dev.morphwave.synth.engine.ParamRegistry
 import dev.morphwave.synth.model.MacroAssign
 import dev.morphwave.synth.model.MacroSlot
+import dev.morphwave.synth.model.Matrix
+import dev.morphwave.synth.model.ModRoute
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -17,6 +19,7 @@ data class Patch(
     val macroValues: List<Float>,       // knob positions (holds are saved released)
     val morphX: Float,
     val morphY: Float,
+    val routes: List<ModRoute>?,       // mod matrix; null = not in file (use defaults)
 )
 
 /**
@@ -81,6 +84,14 @@ class PresetRepository(context: Context, private val registry: ParamRegistry) {
                 }
             })
             .put("morph", JSONObject().put("x", patch.morphX.toDouble()).put("y", patch.morphY.toDouble()))
+            .put("modMatrix", JSONArray().apply {
+                patch.routes.orEmpty().forEach { r ->
+                    put(JSONObject()
+                        .put("source", Matrix.sourceKeys[r.source])
+                        .put("dest", destKey(r.dest))
+                        .put("amount", r.amount.toDouble()))
+                }
+            })
         runCatching { file.writeText(json.toString(2)) }.onFailure { Log.e(TAG, "Saving ${file.name} failed", it) }
     }
 
@@ -112,8 +123,30 @@ class PresetRepository(context: Context, private val registry: ParamRegistry) {
                 macroValues = macroValues,
                 morphX = morph?.optDouble("x", 0.0)?.toFloat() ?: 0f,
                 morphY = morph?.optDouble("y", 0.0)?.toFloat() ?: 0f,
+                routes = o.optJSONArray("modMatrix")?.let { arr ->
+                    (0 until arr.length()).mapNotNull { k ->
+                        val r = arr.getJSONObject(k)
+                        val src = Matrix.sourceKeys.indexOf(r.optString("source"))
+                        val dest = destFromKey(r.optString("dest"))
+                        if (src < 0 || dest == null) null
+                        else ModRoute(src, dest, r.optDouble("amount", 0.0).toFloat().coerceIn(-1f, 1f))
+                    }
+                },
             )
         }.onFailure { Log.e(TAG, "Loading ${file.name} failed", it) }.getOrNull()
+    }
+
+    private fun destKey(dest: Int) = when (dest) {
+        Matrix.MORPH_X -> "morphX"
+        Matrix.MORPH_Y -> "morphY"
+        else -> "param:" + registry.params[dest].key
+    }
+
+    private fun destFromKey(s: String): Int? = when {
+        s == "morphX" -> Matrix.MORPH_X
+        s == "morphY" -> Matrix.MORPH_Y
+        s.startsWith("param:") -> runCatching { registry[s.removePrefix("param:")].id }.getOrNull()
+        else -> null
     }
 
     private companion object {

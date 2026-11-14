@@ -31,6 +31,9 @@ object NativeEngine {
     /** paramId -1 clears the assignment; amount is a normalized offset -1..1 */
     external fun nativeSetMacroAssign(slot: Int, index: Int, paramId: Int, amount: Float)
 
+    /** Mod matrix row. source < 0 clears it. dest: param id, 1000 = morph X, 1001 = morph Y. */
+    external fun nativeSetModRoute(row: Int, source: Int, dest: Int, amount: Float)
+
     /** Arms MIDI learn: the next CC is mapped to this target. targetType < 0 cancels. */
     external fun nativeSetLearn(targetType: Int, targetId: Int)
     /** Sets (or with targetType < 0 clears) the mapping of one CC number. */

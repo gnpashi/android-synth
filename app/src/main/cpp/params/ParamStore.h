@@ -32,6 +32,8 @@ public:
     }
 
     float base(int id) const { return base_[id]; }
+    // Effective (base + offsets) value the smoother is heading to.
+    float target(int id) const { return s_[id].target; }
 
     // Replaces all macro offsets at once (normalized units).
     void setOffsets(const float* offsets) {

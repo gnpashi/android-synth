@@ -21,6 +21,9 @@ import dev.morphwave.synth.midi.MidiDeviceMonitor
 import dev.morphwave.synth.midi.MidiLearn
 import dev.morphwave.synth.model.Corners
 import dev.morphwave.synth.model.Factory
+import dev.morphwave.synth.model.FactoryPresets
+import dev.morphwave.synth.model.Matrix
+import dev.morphwave.synth.model.ModRoute
 import dev.morphwave.synth.model.MacroAssign
 import dev.morphwave.synth.model.MacroSlot
 import dev.morphwave.synth.model.Slots
@@ -53,6 +56,7 @@ class SynthViewModel(app: Application) : AndroidViewModel(app) {
         private set
     val macroValues = mutableStateListOf<Float>().apply { repeat(Slots.TOTAL) { add(0f) } }
     val macroSlots = mutableStateListOf<MacroSlot>().apply { addAll(Factory.slots(registry)) }
+    val modRoutes = mutableStateListOf<ModRoute>()
 
     // ---- MIDI
     val midi = MidiDeviceMonitor(app).also { it.start() }
@@ -63,6 +67,10 @@ class SynthViewModel(app: Application) : AndroidViewModel(app) {
     val presetNames = mutableStateListOf<String>()
     var currentPreset by mutableStateOf<String?>(null)
         private set
+    /** Name of the loaded built-in preset (null when a user preset or edited sound is loaded). */
+    var currentFactory by mutableStateOf<String?>(FactoryPresets.names.first())
+        private set
+    val factoryNames: List<String> = FactoryPresets.names
 
     // ---- Tilt
     private val prefs = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
@@ -88,6 +96,7 @@ class SynthViewModel(app: Application) : AndroidViewModel(app) {
         if (session != null) {
             applyPatch(session.first)
             currentPreset = session.second
+            currentFactory = null
         } else {
             applyPatch(factoryPatch())
         }
@@ -148,7 +157,9 @@ class SynthViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun isMorphable(p: ParamInfo) = p.key != "master.volume" && p.key != "midi.bendRange"
+    // Must match isMorphable() in Params.h.
+    private fun isMorphable(p: ParamInfo) =
+        p.key != "master.volume" && p.key != "midi.bendRange" && p.key != "voice.mode" && p.key != "voice.velCurve"
 
     // ---------------------------------------------------------------- macros & holds
 
@@ -190,6 +201,37 @@ class SynthViewModel(app: Application) : AndroidViewModel(app) {
             val a = assigns.getOrNull(i)
             NativeEngine.nativeSetMacroAssign(slot, i, a?.paramId ?: -1, a?.amount ?: 0f)
         }
+    }
+
+    // ---------------------------------------------------------------- mod matrix
+
+    fun setRoute(index: Int, route: ModRoute) {
+        modRoutes[index] = route
+        sendRoutes()
+    }
+
+    fun addRoute() {
+        if (modRoutes.size >= Matrix.ROWS) return
+        modRoutes.add(ModRoute(0, Matrix.MORPH_X, 0.3f))
+        sendRoutes()
+    }
+
+    fun removeRoute(index: Int) {
+        modRoutes.removeAt(index)
+        sendRoutes()
+    }
+
+    private fun sendRoutes() {
+        for (i in 0 until Matrix.ROWS) {
+            val r = modRoutes.getOrNull(i)
+            NativeEngine.nativeSetModRoute(i, r?.source ?: -1, r?.dest ?: -1, r?.amount ?: 0f)
+        }
+    }
+
+    fun destLabel(dest: Int): String = when (dest) {
+        Matrix.MORPH_X -> "Morph pad X"
+        Matrix.MORPH_Y -> "Morph pad Y"
+        else -> dev.morphwave.synth.ui.components.paramLabel(registry.params[dest])
     }
 
     // ---------------------------------------------------------------- MIDI learn
@@ -272,6 +314,7 @@ class SynthViewModel(app: Application) : AndroidViewModel(app) {
         if (clean.isEmpty()) return false
         presets.save(clean, currentPatch())
         currentPreset = clean
+        currentFactory = null
         refreshPresetNames()
         return true
     }
@@ -280,11 +323,13 @@ class SynthViewModel(app: Application) : AndroidViewModel(app) {
         val p = presets.load(name) ?: return
         applyPatch(p)
         currentPreset = name
+        currentFactory = null
     }
 
-    fun loadFactory() {
-        applyPatch(factoryPatch())
+    fun loadFactory(name: String) {
+        applyPatch(FactoryPresets.build(name, registry) ?: return)
         currentPreset = null
+        currentFactory = name
     }
 
     fun deletePreset(name: String) {
@@ -293,17 +338,8 @@ class SynthViewModel(app: Application) : AndroidViewModel(app) {
         refreshPresetNames()
     }
 
-    private fun factoryPatch(): Patch {
-        val snaps = Factory.snapshots(registry)
-        return Patch(
-            values = snaps[0].copyOf(),
-            snapshots = snaps,
-            slots = Factory.slots(registry),
-            macroValues = List(Slots.TOTAL) { 0f },
-            morphX = 0f,
-            morphY = 0f,
-        )
-    }
+    private fun factoryPatch(): Patch = FactoryPresets.build(FactoryPresets.names.first(), registry)!!
+
 
     private fun currentPatch() = Patch(
         values = FloatArray(values.size) { values[it] },
@@ -312,6 +348,7 @@ class SynthViewModel(app: Application) : AndroidViewModel(app) {
         macroValues = macroValues.toList(),
         morphX = morphX,
         morphY = morphY,
+        routes = modRoutes.toList(),
     )
 
     private fun applyPatch(p: Patch) {
@@ -328,6 +365,9 @@ class SynthViewModel(app: Application) : AndroidViewModel(app) {
             macroValues[i] = -1f  // force resend
             setMacro(i, if (i < Slots.MACROS) p.macroValues.getOrElse(i) { 0f } else 0f)
         }
+        modRoutes.clear()
+        modRoutes.addAll((p.routes ?: Factory.routes(registry)).take(Matrix.ROWS))
+        sendRoutes()
         setMorph(p.morphX, p.morphY)
         // Saved values that differ from the blend are knob edits made after the last pad move.
         // Only those are sent, so stepped params that equal the blend keep morphing smoothly.

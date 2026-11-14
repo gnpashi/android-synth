@@ -23,8 +23,9 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.font.FontWeight
-import dev.morphwave.synth.ui.components.MacroEditor
+import dev.morphwave.synth.ui.components.ModPanel
 import dev.morphwave.synth.ui.components.ParamKnob
+import dev.morphwave.synth.ui.components.formatParam
 import dev.morphwave.synth.ui.components.Section
 import dev.morphwave.synth.ui.components.knobSizeFor
 
@@ -48,6 +49,7 @@ private fun K(
     }
 }
 
+private val VOICE_MODES = listOf("Poly", "Mono", "Legato")
 private val LFO_SHAPES = listOf("Sine", "Tri", "Saw", "Square", "S&H")
 private val LFO_TARGETS = listOf("Pitch", "Position", "Cutoff", "Amp")
 
@@ -65,7 +67,7 @@ private fun OscSection(vm: SynthViewModel, n: Int, size: Dp) {
 @Composable
 fun OscillatorPage(vm: SynthViewModel) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val size = knobSizeFor(maxWidth, maxHeight, rows = 2, maxPerRow = 7, sectionsPerRow = 2)
+        val size = knobSizeFor(maxWidth, maxHeight, rows = 2, maxPerRow = 8, sectionsPerRow = 2)
         Column(
             Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
@@ -80,8 +82,17 @@ fun OscillatorPage(vm: SynthViewModel) {
             }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 OscSection(vm, 2, size)
-                // Keeps the two oscillator sections left-aligned with each other.
-                Spacer(Modifier.width((size + 10.dp) * 2 + 16.dp))
+                Section("Voice") {
+                    K(vm, "voice.mode", size, format = { VOICE_MODES.getOrElse(it.toInt()) { "?" } })
+                    K(vm, "voice.glide", size, format = { if (it < 0.002f) "Off" else formatParam(vm.param("voice.glide"), it) })
+                    K(vm, "voice.velCurve", size, format = {
+                        when {
+                            it > 0.05f -> "Soft %.0f".format(it * 100f)
+                            it < -0.05f -> "Hard %.0f".format(-it * 100f)
+                            else -> "Linear"
+                        }
+                    })
+                }
             }
         }
     }
@@ -112,7 +123,7 @@ fun ModulationPage(vm: SynthViewModel) {
                 }
                 TiltSettings(vm)
             }
-            MacroEditor(vm, Modifier.weight(1f).fillMaxHeight())
+            ModPanel(vm, Modifier.weight(1f).fillMaxHeight())
         }
     }
 }

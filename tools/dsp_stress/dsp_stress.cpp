@@ -258,6 +258,86 @@ int main() {
                     lo, hi, stepPct, bad ? "   <-- PROBLEM (hard switch)" : "");
     }
 
+    std::printf("\n== Legato + glide test ==\n");
+    {
+        Runner g;
+        g.set(static_cast<int>(ParamId::VoiceMode), 2.f);  // legato
+        g.set(static_cast<int>(ParamId::GlideTime), 0.2f);
+        g.run(1024);
+        g.note(48, true);
+        g.run(4800);
+        g.note(60, true);  // overlapping -> slide, one voice
+        g.run(960);        // 20 ms into a 200 ms glide
+        const float mid = g.core.voicePitchForTest(0);
+        const int voicesLegato = g.core.activeVoices();
+        g.run(24000);
+        const float settled = g.core.voicePitchForTest(0);
+        g.note(60, false);  // back to the still-held 48
+        g.run(24000);
+        const float back = g.core.voicePitchForTest(0);
+        const bool bad = voicesLegato != 1 || !(mid > 48.5f && mid < 59.5f) || std::fabs(settled - 60.f) > 0.05f ||
+                         std::fabs(back - 48.f) > 0.05f;
+        problems += bad;
+        std::printf("voices %d, pitch after 20 ms %.2f (gliding 48->60), settled %.2f, back to %.2f%s\n",
+                    voicesLegato, mid, settled, back, bad ? "   <-- PROBLEM" : "");
+    }
+
+    std::printf("\n== Mod matrix fuzz: random routes (all sources/dests incl. morph), notes, CCs ==\n");
+    {
+        Runner mm;
+        for (int c = 0; c < SynthCore::kSnapshots; ++c) {
+            for (int id = 0; id < kParamCount; ++id) {
+                Event e;
+                e.type = EventType::SetSnapshotValue;
+                e.data1 = static_cast<uint8_t>(c);
+                e.value = id;
+                e.fvalue = (id == static_cast<int>(ParamId::MasterVolume) || id == static_cast<int>(ParamId::VoiceMode))
+                               ? kParamInfo[id].def : valueAt(kParamInfo[id], u(rng));
+                mm.send(e);
+            }
+        }
+        Event mv;
+        mv.type = EventType::SetMorph;
+        mv.fvalue = 0.3f;
+        mv.fvalue2 = 0.6f;
+        mm.send(mv);
+        const int nanBefore3 = mm.core.nonFiniteCount();
+        float peak3 = 0.f;
+        for (int b = 0; b < static_cast<int>(30.f * kSr / kBlock); ++b) {
+            if (b % 200 == 0) {
+                for (int row = 0; row < SynthCore::kModRoutes; ++row) {
+                    Event e;
+                    e.type = EventType::SetModRoute;
+                    e.data1 = static_cast<uint8_t>(row);
+                    e.data2 = static_cast<uint8_t>(static_cast<int>(u(rng) * SynthCore::kSourceCount) % SynthCore::kSourceCount);
+                    const float d = u(rng);
+                    e.value = d < 0.15f ? SynthCore::kDestMorphX
+                              : d < 0.3f ? SynthCore::kDestMorphY
+                                         : 1 + static_cast<int>(u(rng) * (kParamCount - 1)) % (kParamCount - 1);
+                    e.fvalue = u(rng) * 2.f - 1.f;
+                    mm.send(e);
+                }
+            }
+            if (b % 30 == 0) mm.note(36 + static_cast<int>(u(rng) * 60), u(rng) < 0.6f, 1 + static_cast<int>(u(rng) * 126));
+            if (b % 7 == 0) {
+                Event cce;
+                cce.type = EventType::ControlChange;
+                cce.data1 = 1;
+                cce.data2 = static_cast<uint8_t>(u(rng) * 127);
+                mm.send(cce);
+                Event at;
+                at.type = EventType::ChannelPressure;
+                at.data2 = static_cast<uint8_t>(u(rng) * 127);
+                mm.send(at);
+            }
+            if (b % 500 == 0) mm.set(static_cast<int>(ParamId::VoiceMode), static_cast<float>(b / 500 % 3));
+            peak3 = std::max(peak3, mm.block().peak);
+        }
+        const int n3 = mm.core.nonFiniteCount() - nanBefore3;
+        problems += n3 > 0;
+        std::printf("non-finite blocks: %d, output peak %.3f%s\n", n3, peak3, n3 ? "   <-- PROBLEM" : "");
+    }
+
     std::printf("\n== MIDI learn + CC mapping test ==\n");
     {
         auto cc = [&](int num, int val) {

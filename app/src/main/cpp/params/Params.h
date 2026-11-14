@@ -47,9 +47,26 @@ inline float fromNormalized(const ParamInfo& p, float n) {
     return p.stepped ? std::round(v) : v;
 }
 
-// Global parameters that snapshots/morphing leave alone.
+// Parameters each voice reads from its own (per-note modulated) set. Everything else is global.
+inline bool isVoiceParam(int id) {
+    const char* k = kParamInfo[id].key;
+    return (k[0] == 'o' && k[1] == 's' && k[2] == 'c') ||        // osc1.*, osc2.*
+           (k[0] == 'f' && k[1] == 'i') || (k[0] == 'f' && k[1] == 'e') ||  // filter.*, fenv.*
+           (k[0] == 'a' && k[1] == 'm' && k[2] == 'p') ||        // amp.*
+           id == static_cast<int>(ParamId::GlideTime);
+}
+
+// Global performance settings that snapshots/morphing leave alone. Must match SynthViewModel.kt.
 inline bool isMorphable(int id) {
-    return id != static_cast<int>(ParamId::MasterVolume) && id != static_cast<int>(ParamId::PitchBendRange);
+    switch (static_cast<ParamId>(id)) {
+        case ParamId::MasterVolume:
+        case ParamId::PitchBendRange:
+        case ParamId::VoiceMode:
+        case ParamId::VelocityCurve:
+            return false;
+        default:
+            return true;
+    }
 }
 
 }  // namespace mw

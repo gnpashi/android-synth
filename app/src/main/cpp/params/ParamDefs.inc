@@ -48,3 +48,8 @@ PARAM(DelayMix,        "delay.mix",       "Mix",        0.f,    1.f,     0.f,   
 PARAM(ReverbSize,      "reverb.size",     "Size",       0.f,    1.f,     0.5f,   0, 0, "%")
 PARAM(ReverbDamp,      "reverb.damp",     "Damping",    0.f,    1.f,     0.4f,   0, 0, "%")
 PARAM(ReverbMix,       "reverb.mix",      "Mix",        0.f,    1.f,     0.15f,  0, 0, "%")
+
+// Expressiveness: voice mode, glide, velocity response
+PARAM(VoiceMode,       "voice.mode",      "Mode",       0.f,    2.f,     0.f,    1, 0, "")
+PARAM(GlideTime,       "voice.glide",     "Glide",      0.001f, 2.f,     0.001f, 0, 1, "s")
+PARAM(VelocityCurve,   "voice.velCurve",  "Vel curve",  -1.f,   1.f,     0.f,    0, 0, "%")

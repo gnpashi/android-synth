@@ -14,6 +14,22 @@ object Slots {
     fun label(slot: Int) = if (slot < MACROS) "M${slot + 1}" else "H${slot - MACROS + 1}"
 }
 
+/**
+ * One mod-matrix row: source -> destination (param id, or [Matrix.MORPH_X] / [Matrix.MORPH_Y]).
+ * amount is -1..1 of the destination's knob range (or of the pad width for morph).
+ */
+data class ModRoute(val source: Int, val dest: Int, val amount: Float)
+
+object Matrix {
+    const val ROWS = 8
+    const val MORPH_X = 1000
+    const val MORPH_Y = 1001
+
+    // Must match SynthCore::ModSource. Velocity and Key act per note.
+    val sources = listOf("Velocity", "Key", "Mod wheel", "Aftertouch", "LFO", "Pitch bend")
+    val sourceKeys = listOf("velocity", "key", "modwheel", "aftertouch", "lfo", "bend")
+}
+
 /** Morph pad corners: A top-left, B top-right, C bottom-left, D bottom-right. */
 object Corners {
     val names = listOf("A", "B", "C", "D")

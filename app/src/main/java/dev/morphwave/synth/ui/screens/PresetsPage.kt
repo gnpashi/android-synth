@@ -69,14 +69,14 @@ fun PresetsPage(vm: SynthViewModel) {
             Text("PRESETS", color = SynthColors.Accent, fontSize = 11.sp, fontWeight = FontWeight.Bold,
                 letterSpacing = 1.5.sp)
             LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                item {
+                items(vm.factoryNames, key = { "factory:$it" }) { factory ->
                     PresetRow(
-                        name = "Factory: Morphwave Init",
-                        selected = vm.currentPreset == null,
+                        name = "★ $factory",
+                        selected = vm.currentFactory == factory,
                         onLoad = {
-                            vm.loadFactory()
+                            vm.loadFactory(factory)
                             name = ""
-                            message = "Loaded factory patch"
+                            message = "Loaded \"$factory\""
                         },
                         onDelete = null,
                         deleteArmed = false,
@@ -104,10 +104,6 @@ fun PresetsPage(vm: SynthViewModel) {
                         deleteArmed = confirmDelete == preset,
                     )
                 }
-            }
-            if (vm.presetNames.isEmpty()) {
-                Text("No saved presets yet — name the current sound on the right and save it.",
-                    color = SynthColors.TextDim, fontSize = 13.sp)
             }
         }
 

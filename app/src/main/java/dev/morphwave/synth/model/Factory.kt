@@ -51,6 +51,16 @@ object Factory {
         }
     }
 
+    /**
+     * Default matrix: the routings that used to be hard-wired (mod wheel -> vibrato depth,
+     * aftertouch -> filter) plus velocity -> morph X, so harder notes lean towards corner B.
+     */
+    fun routes(reg: ParamRegistry): List<ModRoute> = listOf(
+        ModRoute(2, reg["lfo.depth"].id, 1f),
+        ModRoute(3, reg["filter.cutoff"].id, 0.2f),
+        ModRoute(0, Matrix.MORPH_X, 0.3f),
+    )
+
     fun slots(reg: ParamRegistry): List<MacroSlot> {
         fun a(key: String, amount: Float) = MacroAssign(reg[key].id, amount)
         val octave = 1f / 6f       // one octave step on a -3..+3 knob

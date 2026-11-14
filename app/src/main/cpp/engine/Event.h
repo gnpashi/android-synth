@@ -18,6 +18,7 @@ enum class EventType : uint8_t {
     SetMacroAssign,    // data1: slot, data2: index, value: param id (-1 = none), fvalue: amount -1..1
     SetLearn,          // data2: target type (kNoTarget = cancel), value: target id. Next CC gets mapped.
     SetCcMap,          // data1: cc, data2: target type (kNoTarget = clear), value: target id
+    SetModRoute,       // data1: row, data2: source (255 = unused), value: dest, fvalue: amount -1..1
 };
 
 // MIDI CC mapping targets

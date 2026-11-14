@@ -101,6 +101,17 @@ JNIEXPORT void JNICALL JNI_FN(nativeSetMacroAssign)(JNIEnv*, jobject, jint slot,
     engine()->pushUiEvent(e);
 }
 
+// source < 0 clears the row. dest: param id, 1000 = morph X, 1001 = morph Y.
+JNIEXPORT void JNICALL JNI_FN(nativeSetModRoute)(JNIEnv*, jobject, jint row, jint source, jint dest, jfloat amount) {
+    mw::Event e;
+    e.type = mw::EventType::SetModRoute;
+    e.data1 = static_cast<uint8_t>(row);
+    e.data2 = source < 0 ? 255 : static_cast<uint8_t>(source);
+    e.value = dest;
+    e.fvalue = amount;
+    engine()->pushUiEvent(e);
+}
+
 // targetType < 0 cancels learning.
 JNIEXPORT void JNICALL JNI_FN(nativeSetLearn)(JNIEnv*, jobject, jint targetType, jint targetId) {
     mw::Event e;
