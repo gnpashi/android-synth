@@ -47,6 +47,11 @@ inline float fromNormalized(const ParamInfo& p, float n) {
     return p.stepped ? std::round(v) : v;
 }
 
+// Macros and the mod matrix may not switch the voice mode: that releases every note.
+inline bool isModulatable(int id) {
+    return id >= 0 && id < kParamCount && id != static_cast<int>(ParamId::VoiceMode);
+}
+
 // Parameters each voice reads from its own (per-note modulated) set. Everything else is global.
 inline bool isVoiceParam(int id) {
     const char* k = kParamInfo[id].key;

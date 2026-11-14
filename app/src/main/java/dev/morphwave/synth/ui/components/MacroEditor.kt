@@ -185,7 +185,7 @@ private fun ParamPicker(vm: SynthViewModel, selected: ParamInfo, onPick: (ParamI
         )
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             vm.registry.params
-                .filter { it.key != "master.volume" }
+                .filter { it.key != "master.volume" && it.key != "voice.mode" }
                 .forEach { p ->
                     DropdownMenuItem(
                         text = { Text(paramLabel(p)) },

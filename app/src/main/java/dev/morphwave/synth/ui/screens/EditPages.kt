@@ -101,7 +101,7 @@ fun OscillatorPage(vm: SynthViewModel) {
 @Composable
 fun ModulationPage(vm: SynthViewModel) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val size = knobSizeFor(maxWidth * 0.3f, maxHeight - 64.dp, rows = 2, maxPerRow = 2, sectionsPerRow = 1)
+        val size = knobSizeFor(maxWidth * 0.3f, maxHeight - 96.dp, rows = 2, maxPerRow = 2, sectionsPerRow = 1)
         Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(
                 Modifier.fillMaxHeight(),

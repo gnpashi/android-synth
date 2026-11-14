@@ -69,7 +69,7 @@ void SynthCore::recomputeMacroOffsets() {
     for (const MacroSlot& slot : macros_) {
         if (slot.value == 0.f) continue;
         for (const MacroAssign& a : slot.assigns) {
-            if (a.param >= 0 && a.param < kParamCount) macroOffsets_[a.param] += slot.value * a.amount;
+            if (isModulatable(a.param)) macroOffsets_[a.param] += slot.value * a.amount;
         }
     }
     // Applied to the ParamStore in updateGlobalModulation() together with the matrix.
@@ -96,7 +96,7 @@ void SynthCore::updateGlobalModulation(float lfoValue) {
         const float v = src[r.source] * r.amount;
         if (r.dest == kDestMorphX) matrixMorphDx_ += v;
         else if (r.dest == kDestMorphY) matrixMorphDy_ += v;
-        else if (r.dest >= 0 && r.dest < kParamCount) matrixOffsets_[r.dest] += v;
+        else if (isModulatable(r.dest)) matrixOffsets_[r.dest] += v;
     }
     for (int i = 0; i < kParamCount; ++i) totalOffsets_[i] = macroOffsets_[i] + matrixOffsets_[i];
     params_.setOffsets(totalOffsets_);

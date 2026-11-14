@@ -107,7 +107,8 @@ int main() {
             vMin = std::min(vMin, r.core.activeVoices());
         }
         const int nans = r.core.nonFiniteCount() - nanBefore;
-        const bool bad = nans > 0 || vMin < 3;
+        // Switching voice mode releases all notes on purpose.
+        const bool bad = nans > 0 || (vMin < 3 && id != static_cast<int>(ParamId::VoiceMode));
         problems += bad;
         std::printf("%-18s %8.4f %8.4f %8.3f %8.3f %6d %6d%s\n", p.key, rmsMin, rmsMax, peak, jump, vMin, nans,
                     bad ? "   <-- PROBLEM" : "");
