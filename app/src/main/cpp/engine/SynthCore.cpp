@@ -1,0 +1,214 @@
+﻿#include "SynthCore.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace mw {
+
+SynthCore::SynthCore() {
+    bank_.build();
+    for (Voice& v : voices_) v.setBank(&bank_);
+    bend_.snap(0.f);
+    modWheel_.snap(0.f);
+    pressure_.snap(0.f);
+    modeWeight_[0].snap(1.f);
+    modeWeight_[1].snap(0.f);
+    modeWeight_[2].snap(0.f);
+    prepare(48000.f);
+}
+
+void SynthCore::prepare(float sampleRate) {
+    sampleRate_ = sampleRate;
+    params_.setSampleRate(sampleRate);
+    for (Voice& v : voices_) v.setSampleRate(sampleRate);
+    lfo_.setSampleRate(sampleRate);
+    delay_.prepare(sampleRate, 2.1f);
+    reverb_.prepare(sampleRate);
+}
+
+bool SynthCore::allFinite(const float* x, int n) {
+    float acc = 0.f;
+    for (int i = 0; i < n; ++i) acc += x[i] * 0.f;  // NaN or Inf anywhere makes acc NaN
+    return std::isfinite(acc);
+}
+
+void SynthCore::reportNonFinite(int stage) {
+    nonFiniteStage_.store(stage, std::memory_order_relaxed);
+    nonFiniteCount_.fetch_add(1, std::memory_order_relaxed);
+}
+void SynthCore::renderBlock(float* left, float* right, int n) {
+    std::fill(left, left + n, 0.f);
+    params_.beginBlock(n);
+    const float coef = blockCoef(n, 0.008f, sampleRate_);
+    bend_.begin(n, coef);
+    modWheel_.begin(n, coef);
+    pressure_.begin(n, coef);
+
+    BlockContext ctx;
+
+    // Filter mode is crossfaded (LP/BP/HP weights) so switching never clicks.
+    const int mode = params_.stepped(ParamId::FilterMode);
+    for (int m = 0; m < 3; ++m) {
+        modeWeight_[m].target = m == mode ? 1.f : 0.f;
+        modeWeight_[m].begin(n, coef);
+        ctx.modeStart[m] = modeWeight_[m].start;
+        ctx.modeInc[m] = modeWeight_[m].inc;
+    }
+    const float range = static_cast<float>(params_.stepped(ParamId::PitchBendRange));
+    ctx.bendStart = bend_.start * range;
+    ctx.bendEnd = bend_.end() * range;
+    ctx.pressureStart = pressure_.start;
+    ctx.pressureInc = pressure_.inc;
+
+    // LFO (global). The mod wheel adds depth on top of the Depth knob.
+    float lfoBuf[kMaxBlock];
+    const int shape = params_.stepped(ParamId::LfoShape);
+    for (int i = 0; i < n; ++i) {
+        const float depth = std::min(1.f, params_.at(ParamId::LfoDepth, i) + modWheel_.at(i));
+        lfoBuf[i] = lfo_.next(params_.at(ParamId::LfoRate, i), shape) * depth;
+    }
+    ctx.lfo = lfoBuf;
+    ctx.lfoDepth = std::min(1.f, params_.end(ParamId::LfoDepth) + modWheel_.end());
+    ctx.lfoDest = params_.stepped(ParamId::LfoDest);
+
+    int active = 0;
+    for (Voice& v : voices_) {
+        if (!v.isActive()) continue;
+        v.render(left, n, params_, ctx);
+        if (!allFinite(left, n)) {
+            reportNonFinite(1);
+            v.kill();
+            std::fill(left, left + n, 0.f);
+        }
+        ++active;
+    }
+    activeVoices_.store(active, std::memory_order_relaxed);
+
+    // Voices are mono; effects make it stereo.
+    for (int i = 0; i < n; ++i) {
+        left[i] *= 0.5f;  // polyphony headroom
+        right[i] = left[i];
+    }
+
+    const ParamStore& p = params_;
+    delay_.process(left, right, n,
+                   [&p](int i) { return p.at(ParamId::DelayTime, i); },
+                   [&p](int i) { return p.at(ParamId::DelayFeedback, i); },
+                   [&p](int i) { return p.at(ParamId::DelayMix, i); });
+    if (!allFinite(left, n) || !allFinite(right, n)) {
+        reportNonFinite(2);
+        delay_.clear();
+        std::fill(left, left + n, 0.f);
+        std::fill(right, right + n, 0.f);
+    }
+    reverb_.process(left, right, n, p.end(ParamId::ReverbSize), p.end(ParamId::ReverbDamp),
+                    [&p](int i) { return p.at(ParamId::ReverbMix, i); });
+    if (!allFinite(left, n) || !allFinite(right, n)) {
+        reportNonFinite(3);
+        reverb_.clear();
+        std::fill(left, left + n, 0.f);
+        std::fill(right, right + n, 0.f);
+    }
+
+    for (int i = 0; i < n; ++i) {
+        const float v = params_.at(ParamId::MasterVolume, i);
+        const float g = v * v;  // perceptual volume curve
+        left[i] = std::tanh(left[i] * g);  // soft safety clip
+        right[i] = std::tanh(right[i] * g);
+    }
+}
+
+void SynthCore::handleEvent(const Event& e) {
+    switch (e.type) {
+        case EventType::NoteOn: noteOn(e.data1, e.data2); break;
+        case EventType::NoteOff: noteOff(e.data1); break;
+        case EventType::PitchBend:
+            bend_.target = std::clamp((static_cast<float>(e.value) - 8192.f) / 8192.f, -1.f, 1.f);
+            break;
+        case EventType::ChannelPressure: pressure_.target = e.data2 / 127.f; break;
+        case EventType::ControlChange:
+            ccSeen_[e.data1 & 0x7F].fetch_add(1, std::memory_order_relaxed);
+            switch (e.data1) {
+                case 1: modWheel_.target = e.data2 / 127.f; break;
+                case 64: setSustain(e.data2 >= 64); break;
+                case 120:  // all sound off
+                    allNotesOff();
+                    for (Voice& v : voices_) v.kill();
+                    break;
+                case 123: allNotesOff(); break;
+                default: break;
+            }
+            break;
+        case EventType::SetParam:
+            params_.setTarget(e.value, e.fvalue);
+            lastParamId_.store(e.value, std::memory_order_relaxed);
+            break;
+        case EventType::AllNotesOff: allNotesOff(); break;
+    }
+}
+
+// ---------------------------------------------------------------- voice allocation
+
+void SynthCore::noteOn(int note, int velocity) {
+    const uint32_t age = ++ageCounter_;
+    activeNote_.store(note, std::memory_order_relaxed);
+
+    // 1. Same key still sounding (released, sustained or stealing): retrigger that voice.
+    for (Voice& v : voices_) {
+        if (v.isActive() && v.note() == note) {
+            v.start(note, velocity, age);
+            return;
+        }
+    }
+    // 2. A free voice.
+    for (Voice& v : voices_) {
+        if (!v.isActive()) {
+            v.start(note, velocity, age);
+            return;
+        }
+    }
+    // 3. Steal: oldest releasing voice, else oldest sustained-only voice, else oldest held voice.
+    Voice* victim = nullptr;
+    auto pick = [&](auto pred) {
+        for (Voice& v : voices_) {
+            if (pred(v) && (!victim || v.age() < victim->age())) victim = &v;
+        }
+    };
+    pick([](const Voice& v) { return v.isReleasing(); });
+    if (!victim) pick([](const Voice& v) { return !v.held(); });
+    if (!victim) pick([](const Voice&) { return true; });
+    victim->steal(note, velocity, age);
+}
+
+void SynthCore::noteOff(int note) {
+    for (Voice& v : voices_) {
+        if (v.isActive() && v.note() == note && v.held()) {
+            if (sustain_) {
+                v.setHeld(false);
+                v.setSustained(true);
+            } else {
+                v.release();
+            }
+        }
+    }
+    if (activeNote_.load(std::memory_order_relaxed) == note) activeNote_.store(-1, std::memory_order_relaxed);
+}
+
+void SynthCore::setSustain(bool on) {
+    if (sustain_ && !on) {
+        for (Voice& v : voices_) {
+            if (v.sustained() && !v.held()) v.release();
+        }
+    }
+    sustain_ = on;
+}
+
+void SynthCore::allNotesOff() {
+    sustain_ = false;
+    for (Voice& v : voices_) {
+        if (v.isActive()) v.release();
+    }
+    activeNote_.store(-1, std::memory_order_relaxed);
+}
+
+}  // namespace mw

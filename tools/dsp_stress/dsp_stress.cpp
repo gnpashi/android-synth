@@ -1,0 +1,147 @@
+// Native stress test for SynthCore. Runs on the phone via adb (see run.ps1):
+// holds chords and sweeps every parameter the way the UI would, reporting NaN/Inf, voices
+// dropping out, sudden level drops and clipping.
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <random>
+#include <vector>
+
+#include "engine/SynthCore.h"
+#include "util/Denormals.h"
+
+using namespace mw;
+
+namespace {
+
+constexpr float kSr = 48000.f;
+constexpr int kBlock = 64;
+
+struct BlockStats {
+    float rms = 0, peak = 0, maxJump = 0;
+};
+
+struct Runner {
+    SynthCore core;
+    float prevL = 0;
+
+    Runner() { core.prepare(kSr); }
+
+    void send(const Event& e) { core.handleEvent(e); }
+    void set(int id, float v) {
+        Event e;
+        e.type = EventType::SetParam;
+        e.value = id;
+        e.fvalue = v;
+        send(e);
+    }
+    void note(int n, bool on, int vel = 100) {
+        Event e;
+        e.type = on ? EventType::NoteOn : EventType::NoteOff;
+        e.data1 = static_cast<uint8_t>(n);
+        e.data2 = static_cast<uint8_t>(vel);
+        send(e);
+    }
+    void resetAll() {
+        for (int i = 0; i < kParamCount; ++i) set(i, kParamInfo[i].def);
+        Event e;
+        e.type = EventType::AllNotesOff;
+        send(e);
+        run(48000);  // let tails die
+    }
+    BlockStats block() {
+        float l[kBlock], r[kBlock];
+        core.renderBlock(l, r, kBlock);
+        BlockStats s;
+        double sum = 0;
+        for (int i = 0; i < kBlock; ++i) {
+            sum += l[i] * l[i];
+            s.peak = std::max(s.peak, std::fabs(l[i]));
+            s.maxJump = std::max(s.maxJump, std::fabs(l[i] - prevL));
+            prevL = l[i];
+        }
+        s.rms = static_cast<float>(std::sqrt(sum / kBlock));
+        return s;
+    }
+    void run(int frames) {
+        for (int i = 0; i < frames / kBlock; ++i) block();
+    }
+};
+
+float valueAt(const ParamInfo& p, float x) {  // x in 0..1 along the knob
+    if (p.curve == 1) return p.min * std::pow(p.max / p.min, x);
+    float v = p.min + x * (p.max - p.min);
+    return p.stepped ? std::round(v) : v;
+}
+
+}  // namespace
+
+int main() {
+    disableDenormals();
+    Runner r;
+    int problems = 0;
+
+    std::printf("== Sweep test: chord held, each parameter swept min->max->min over 2 s ==\n");
+    std::printf("%-18s %8s %8s %8s %8s %6s %6s\n", "param", "rmsMin", "rmsMax", "peak", "jump", "vMin", "nan");
+    for (int id = 0; id < kParamCount; ++id) {
+        const ParamInfo& p = kParamInfo[id];
+        r.resetAll();
+        r.set(static_cast<int>(ParamId::Osc2Level), 0.6f);  // exercise both oscillators
+        r.note(48, true);
+        r.note(55, true);
+        r.note(64, true);
+        r.run(24000);  // settle into sustain
+        const int nanBefore = r.core.nonFiniteCount();
+        float rmsMin = 1e9f, rmsMax = 0, peak = 0, jump = 0;
+        int vMin = 99;
+        const int steps = static_cast<int>(2.f * kSr / kBlock);
+        for (int s = 0; s < steps; ++s) {
+            const float t = static_cast<float>(s) / (steps - 1);
+            r.set(id, valueAt(p, t < 0.5f ? t * 2.f : (1.f - t) * 2.f));
+            const BlockStats b = r.block();
+            rmsMin = std::min(rmsMin, b.rms);
+            rmsMax = std::max(rmsMax, b.rms);
+            peak = std::max(peak, b.peak);
+            jump = std::max(jump, b.maxJump);
+            vMin = std::min(vMin, r.core.activeVoices());
+        }
+        const int nans = r.core.nonFiniteCount() - nanBefore;
+        const bool bad = nans > 0 || vMin < 3;
+        problems += bad;
+        std::printf("%-18s %8.4f %8.4f %8.3f %8.3f %6d %6d%s\n", p.key, rmsMin, rmsMax, peak, jump, vMin, nans,
+                    bad ? "   <-- PROBLEM" : "");
+        r.note(48, false);
+        r.note(55, false);
+        r.note(64, false);
+    }
+
+    std::printf("\n== Random test: 60 s of random notes + random parameter jumps every 10 ms ==\n");
+    r.resetAll();
+    std::mt19937 rng(1234);
+    std::uniform_real_distribution<float> u(0.f, 1.f);
+    const int nanBefore = r.core.nonFiniteCount();
+    int held[6] = {-1, -1, -1, -1, -1, -1};
+    float peak = 0;
+    for (int b = 0; b < static_cast<int>(60.f * kSr / kBlock); ++b) {
+        if (b % 8 == 0) {
+            const int id = static_cast<int>(u(rng) * kParamCount) % kParamCount;
+            if (id != static_cast<int>(ParamId::MasterVolume)) r.set(id, valueAt(kParamInfo[id], u(rng)));
+        }
+        if (b % 40 == 0) {
+            const int slot = static_cast<int>(u(rng) * 6) % 6;
+            if (held[slot] >= 0) r.note(held[slot], false);
+            held[slot] = 36 + static_cast<int>(u(rng) * 60);
+            r.note(held[slot], true, 1 + static_cast<int>(u(rng) * 126));
+        }
+        peak = std::max(peak, r.block().peak);
+    }
+    const int randomNans = r.core.nonFiniteCount() - nanBefore;
+    problems += randomNans > 0;
+    std::printf("non-finite blocks: %d (stage %d, last param %s), output peak %.3f\n", randomNans,
+                r.core.nonFiniteStage(),
+                r.core.lastParamId() >= 0 ? kParamInfo[r.core.lastParamId()].key : "-", peak);
+
+    std::printf("\n%s (%d problem rows)\n", problems ? "FAILED" : "PASSED", problems);
+    return problems ? 1 : 0;
+}

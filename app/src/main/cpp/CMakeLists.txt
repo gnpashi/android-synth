@@ -9,6 +9,7 @@ find_package(oboe REQUIRED CONFIG)
 add_library(morphwave SHARED
         jni/JniBridge.cpp
         engine/SynthEngine.cpp
+        engine/SynthCore.cpp
         dsp/Fft.cpp
         dsp/Wavetable.cpp
         midi/MidiReader.cpp

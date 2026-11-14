@@ -50,14 +50,23 @@ public:
         }
     }
 
+    void clear() {
+        std::fill(left_.begin(), left_.end(), 0.f);
+        std::fill(right_.begin(), right_.end(), 0.f);
+        lpL_ = lpR_ = 0.f;
+    }
+
 private:
     float read(const std::vector<float>& buf, float delay) const {
-        float pos = static_cast<float>(write_) - delay;
-        if (pos < 0.f) pos += static_cast<float>(size_);
-        const int i0 = static_cast<int>(pos);
-        const int i1 = i0 + 1 >= size_ ? 0 : i0 + 1;
-        const float f = pos - static_cast<float>(i0);
-        return buf[i0] + (buf[i1] - buf[i0]) * f;
+        // Integer and fractional parts are split before wrapping, so float rounding can never
+        // produce an index equal to size_.
+        const int whole = static_cast<int>(delay);
+        const float f = delay - static_cast<float>(whole);
+        int i1 = write_ - whole;      // newer sample
+        if (i1 < 0) i1 += size_;
+        int i0 = i1 - 1;              // older sample
+        if (i0 < 0) i0 += size_;
+        return buf[i1] + (buf[i0] - buf[i1]) * f;
     }
 
     static float softLimit(float x) { return std::fabs(x) < 0.8f ? x : std::tanh(x); }

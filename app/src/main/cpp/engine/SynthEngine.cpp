@@ -4,7 +4,6 @@
 
 #include <algorithm>
 #include <chrono>
-#include <cmath>
 
 #include "util/Denormals.h"
 
@@ -15,20 +14,7 @@
 
 namespace mw {
 
-SynthEngine::SynthEngine() {
-    const auto t0 = std::chrono::steady_clock::now();
-    bank_.build();
-    const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    LOGI("Built %d wavetables in %.1f ms", bank_.size(), ms);
-    for (Voice& v : voices_) v.setBank(&bank_);
-    bend_.snap(0.f);
-    modWheel_.snap(0.f);
-    pressure_.snap(0.f);
-    modeWeight_[0].snap(1.f);
-    modeWeight_[1].snap(0.f);
-    modeWeight_[2].snap(0.f);
-    prepare(48000.f);
-}
+SynthEngine::SynthEngine() { LOGI("Engine created with %d wavetables", core_.bank().size()); }
 
 SynthEngine::~SynthEngine() {
     midiReader_.close();
@@ -66,7 +52,7 @@ bool SynthEngine::openStreamLocked() {
         return false;
     }
 
-    prepare(static_cast<float>(stream_->getSampleRate()));
+    core_.prepare(static_cast<float>(stream_->getSampleRate()));
     // Start at the smallest safe buffer; the latency tuner grows it only if underruns happen.
     stream_->setBufferSizeInFrames(stream_->getFramesPerBurst() * 2);
     tuner_ = std::make_unique<oboe::LatencyTuner>(*stream_);
@@ -104,22 +90,32 @@ void SynthEngine::onErrorAfterClose(oboe::AudioStream*, oboe::Result error) {
     if (wantRunning_.load()) openStreamLocked();
 }
 
-void SynthEngine::prepare(float sampleRate) {
-    // Only called while no stream is running.
-    sampleRate_ = sampleRate;
-    params_.setSampleRate(sampleRate);
-    for (Voice& v : voices_) v.setSampleRate(sampleRate);
-    lfo_.setSampleRate(sampleRate);
-    delay_.prepare(sampleRate, 2.1f);
-    reverb_.prepare(sampleRate);
+void SynthEngine::logDiagnostics() {
+    const int count = core_.nonFiniteCount();
+    if (count != loggedNonFinite_) {
+        static const char* kStages[] = {"?", "voices", "delay", "reverb"};
+        const int pid = core_.lastParamId();
+        LOGE("Non-finite audio detected x%d in %s (last param changed: %s)", count - loggedNonFinite_,
+             kStages[std::clamp(core_.nonFiniteStage(), 0, 3)],
+             pid >= 0 && pid < kParamCount ? kParamInfo[pid].key : "none");
+        loggedNonFinite_ = count;
+    }
+    for (int cc = 0; cc < 128; ++cc) {
+        const int c = core_.ccCount(cc);
+        if (c != loggedCc_[cc]) {
+            LOGI("MIDI CC %d received x%d", cc, c - loggedCc_[cc]);
+            loggedCc_[cc] = c;
+        }
+    }
 }
 
 EngineStats SynthEngine::stats() {
+    logDiagnostics();  // UI thread, never the audio callback
     EngineStats s;
     s.cpuLoad = cpuLoad_.load(std::memory_order_relaxed);
     s.midiEvents = static_cast<float>(midiReader_.eventCount());
-    s.activeNote = static_cast<float>(activeNote_.load(std::memory_order_relaxed));
-    s.activeVoices = static_cast<float>(activeVoices_.load(std::memory_order_relaxed));
+    s.activeNote = static_cast<float>(core_.activeNote());
+    s.activeVoices = static_cast<float>(core_.activeVoices());
     std::lock_guard<std::mutex> lock(streamMutex_);
     if (!stream_) return s;
     s.running = 1;
@@ -142,8 +138,8 @@ oboe::DataCallbackResult SynthEngine::onAudioReady(oboe::AudioStream* stream, vo
     if (tuner_) tuner_->tune();
 
     Event e;
-    while (midiQueue_.pop(e)) handleEvent(e);
-    while (uiQueue_.pop(e)) handleEvent(e);
+    while (midiQueue_.pop(e)) core_.handleEvent(e);
+    while (uiQueue_.pop(e)) core_.handleEvent(e);
 
     auto* out = static_cast<float*>(audioData);
     const int channels = stream->getChannelCount();
@@ -152,7 +148,7 @@ oboe::DataCallbackResult SynthEngine::onAudioReady(oboe::AudioStream* stream, vo
     int done = 0;
     while (done < numFrames) {
         const int n = std::min(kMaxBlock, numFrames - done);
-        renderBlock(left, right, n);
+        core_.renderBlock(left, right, n);
         float* dst = out + static_cast<size_t>(done) * channels;
         if (channels >= 2) {
             for (int i = 0; i < n; ++i) {
@@ -167,165 +163,11 @@ oboe::DataCallbackResult SynthEngine::onAudioReady(oboe::AudioStream* stream, vo
     }
 
     const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-    const double budget = static_cast<double>(numFrames) / sampleRate_;
+    const double budget = static_cast<double>(numFrames) / core_.sampleRate();
     const float load = static_cast<float>(elapsed / budget);
     const float prev = cpuLoad_.load(std::memory_order_relaxed);
     cpuLoad_.store(prev + (load - prev) * 0.05f, std::memory_order_relaxed);
     return oboe::DataCallbackResult::Continue;
-}
-
-void SynthEngine::renderBlock(float* left, float* right, int n) {
-    std::fill(left, left + n, 0.f);
-    params_.beginBlock(n);
-    const float coef = blockCoef(n, 0.008f, sampleRate_);
-    bend_.begin(n, coef);
-    modWheel_.begin(n, coef);
-    pressure_.begin(n, coef);
-
-    BlockContext ctx;
-
-    // Filter mode is crossfaded (LP/BP/HP weights) so switching never clicks.
-    const int mode = params_.stepped(ParamId::FilterMode);
-    for (int m = 0; m < 3; ++m) {
-        modeWeight_[m].target = m == mode ? 1.f : 0.f;
-        modeWeight_[m].begin(n, coef);
-        ctx.modeStart[m] = modeWeight_[m].start;
-        ctx.modeInc[m] = modeWeight_[m].inc;
-    }
-    const float range = static_cast<float>(params_.stepped(ParamId::PitchBendRange));
-    ctx.bendStart = bend_.start * range;
-    ctx.bendEnd = bend_.end() * range;
-    ctx.pressureStart = pressure_.start;
-    ctx.pressureInc = pressure_.inc;
-
-    // LFO (global). The mod wheel adds depth on top of the Depth knob.
-    float lfoBuf[kMaxBlock];
-    const int shape = params_.stepped(ParamId::LfoShape);
-    for (int i = 0; i < n; ++i) {
-        const float depth = std::min(1.f, params_.at(ParamId::LfoDepth, i) + modWheel_.at(i));
-        lfoBuf[i] = lfo_.next(params_.at(ParamId::LfoRate, i), shape) * depth;
-    }
-    ctx.lfo = lfoBuf;
-    ctx.lfoDepth = std::min(1.f, params_.end(ParamId::LfoDepth) + modWheel_.end());
-    ctx.lfoDest = params_.stepped(ParamId::LfoDest);
-
-    int active = 0;
-    for (Voice& v : voices_) {
-        if (!v.isActive()) continue;
-        v.render(left, n, params_, ctx);
-        ++active;
-    }
-    activeVoices_.store(active, std::memory_order_relaxed);
-
-    // Voices are mono; effects make it stereo.
-    for (int i = 0; i < n; ++i) {
-        left[i] *= 0.5f;  // polyphony headroom
-        right[i] = left[i];
-    }
-
-    const ParamStore& p = params_;
-    delay_.process(left, right, n,
-                   [&p](int i) { return p.at(ParamId::DelayTime, i); },
-                   [&p](int i) { return p.at(ParamId::DelayFeedback, i); },
-                   [&p](int i) { return p.at(ParamId::DelayMix, i); });
-    reverb_.process(left, right, n, p.end(ParamId::ReverbSize), p.end(ParamId::ReverbDamp),
-                    [&p](int i) { return p.at(ParamId::ReverbMix, i); });
-
-    for (int i = 0; i < n; ++i) {
-        const float v = params_.at(ParamId::MasterVolume, i);
-        const float g = v * v;  // perceptual volume curve
-        left[i] = std::tanh(left[i] * g);  // soft safety clip
-        right[i] = std::tanh(right[i] * g);
-    }
-}
-
-void SynthEngine::handleEvent(const Event& e) {
-    switch (e.type) {
-        case EventType::NoteOn: noteOn(e.data1, e.data2); break;
-        case EventType::NoteOff: noteOff(e.data1); break;
-        case EventType::PitchBend:
-            bend_.target = std::clamp((static_cast<float>(e.value) - 8192.f) / 8192.f, -1.f, 1.f);
-            break;
-        case EventType::ChannelPressure: pressure_.target = e.data2 / 127.f; break;
-        case EventType::ControlChange:
-            switch (e.data1) {
-                case 1: modWheel_.target = e.data2 / 127.f; break;
-                case 64: setSustain(e.data2 >= 64); break;
-                case 120:  // all sound off
-                    allNotesOff();
-                    for (Voice& v : voices_) v.kill();
-                    break;
-                case 123: allNotesOff(); break;
-                default: break;
-            }
-            break;
-        case EventType::SetParam: params_.setTarget(e.value, e.fvalue); break;
-        case EventType::AllNotesOff: allNotesOff(); break;
-    }
-}
-
-// ---------------------------------------------------------------- voice allocation
-
-void SynthEngine::noteOn(int note, int velocity) {
-    const uint32_t age = ++ageCounter_;
-    activeNote_.store(note, std::memory_order_relaxed);
-
-    // 1. Same key still sounding (released, sustained or stealing): retrigger that voice.
-    for (Voice& v : voices_) {
-        if (v.isActive() && v.note() == note) {
-            v.start(note, velocity, age);
-            return;
-        }
-    }
-    // 2. A free voice.
-    for (Voice& v : voices_) {
-        if (!v.isActive()) {
-            v.start(note, velocity, age);
-            return;
-        }
-    }
-    // 3. Steal: oldest releasing voice, else oldest sustained-only voice, else oldest held voice.
-    Voice* victim = nullptr;
-    auto pick = [&](auto pred) {
-        for (Voice& v : voices_) {
-            if (pred(v) && (!victim || v.age() < victim->age())) victim = &v;
-        }
-    };
-    pick([](const Voice& v) { return v.isReleasing(); });
-    if (!victim) pick([](const Voice& v) { return !v.held(); });
-    if (!victim) pick([](const Voice&) { return true; });
-    victim->steal(note, velocity, age);
-}
-
-void SynthEngine::noteOff(int note) {
-    for (Voice& v : voices_) {
-        if (v.isActive() && v.note() == note && v.held()) {
-            if (sustain_) {
-                v.setHeld(false);
-                v.setSustained(true);
-            } else {
-                v.release();
-            }
-        }
-    }
-    if (activeNote_.load(std::memory_order_relaxed) == note) activeNote_.store(-1, std::memory_order_relaxed);
-}
-
-void SynthEngine::setSustain(bool on) {
-    if (sustain_ && !on) {
-        for (Voice& v : voices_) {
-            if (v.sustained() && !v.held()) v.release();
-        }
-    }
-    sustain_ = on;
-}
-
-void SynthEngine::allNotesOff() {
-    sustain_ = false;
-    for (Voice& v : voices_) {
-        if (v.isActive()) v.release();
-    }
-    activeNote_.store(-1, std::memory_order_relaxed);
 }
 
 }  // namespace mw

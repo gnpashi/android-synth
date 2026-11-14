@@ -53,6 +53,12 @@ public:
         }
     }
 
+    void clear() {
+        for (auto& l : lines_) std::fill(l.buf.begin(), l.buf.end(), 0.f);
+        for (auto& d : diffusers_) std::fill(d.buf.begin(), d.buf.end(), 0.f);
+        lp_.fill(0.f);
+    }
+
 private:
     struct Line {
         std::vector<float> buf;

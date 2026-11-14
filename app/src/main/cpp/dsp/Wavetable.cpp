@@ -21,6 +21,11 @@ struct Spectrum {
     // Adds amp * cos(2*pi*h*t + phase).
     void add(int h, double amp, double phase) {
         if (h <= 0 || h >= kHalf) return;
+        // std::polar requires a non-negative magnitude (negative gives NaN): flip the phase instead.
+        if (amp < 0.0) {
+            amp = -amp;
+            phase += M_PI;
+        }
         const cd c = std::polar(amp * N * 0.5, phase);
         bins[h] += c;
         bins[N - h] += std::conj(c);

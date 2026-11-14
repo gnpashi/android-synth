@@ -7,14 +7,8 @@
 #include <mutex>
 
 #include "Event.h"
-#include "Voice.h"
-#include "dsp/Delay.h"
-#include "dsp/Lfo.h"
-#include "dsp/Reverb.h"
-#include "dsp/Smoother.h"
-#include "dsp/Wavetable.h"
+#include "SynthCore.h"
 #include "midi/MidiReader.h"
-#include "params/ParamStore.h"
 #include "util/SpscQueue.h"
 
 namespace mw {
@@ -35,6 +29,7 @@ struct EngineStats {
     float activeVoices = 0;
 };
 
+// Owns the Oboe stream and the event queues; all DSP lives in SynthCore.
 class SynthEngine : public oboe::AudioStreamDataCallback, public oboe::AudioStreamErrorCallback {
 public:
     SynthEngine();
@@ -47,56 +42,33 @@ public:
     void pushUiEvent(const Event& e) { uiQueue_.push(e); }
 
     MidiReader& midi() { return midiReader_; }
-    const WavetableBank& bank() const { return bank_; }
+    const WavetableBank& bank() const { return core_.bank(); }
     EngineStats stats();
 
-    // oboe callbacks
     oboe::DataCallbackResult onAudioReady(oboe::AudioStream* stream, void* audioData, int32_t numFrames) override;
     void onErrorAfterClose(oboe::AudioStream* stream, oboe::Result error) override;
 
 private:
     bool openStreamLocked();
     void closeStreamLocked();
-    void prepare(float sampleRate);
-    void handleEvent(const Event& e);
-    void noteOn(int note, int velocity);
-    void noteOff(int note);
-    void setSustain(bool on);
-    void allNotesOff();
-    void renderBlock(float* left, float* right, int n);
+    void logDiagnostics();
 
-    static constexpr int kVoices = 8;
-
-    WavetableBank bank_;
-    ParamStore params_;
-    Voice voices_[kVoices];
+    SynthCore core_;
 
     SpscQueue<Event, 1024> uiQueue_;
     MidiQueue midiQueue_;
     MidiReader midiReader_{midiQueue_};
 
-    // Audio-thread state
-    uint32_t ageCounter_ = 0;
-    bool sustain_ = false;
-    BlockSmoother bend_;      // -1..1
-    BlockSmoother modWheel_;  // 0..1
-    BlockSmoother modeWeight_[3];
-    BlockSmoother pressure_;  // channel aftertouch 0..1
-    Lfo lfo_;
-    PingPongDelay delay_;
-    FdnReverb reverb_;
-    float sampleRate_ = 48000.f;
-    std::atomic<int> activeVoices_{0};
-
-    // Stream management (non-audio threads)
     std::mutex streamMutex_;
     std::shared_ptr<oboe::AudioStream> stream_;
     std::unique_ptr<oboe::LatencyTuner> tuner_;
     std::atomic<bool> wantRunning_{false};
 
-    // Stats written by the audio thread
     std::atomic<float> cpuLoad_{0.f};
-    std::atomic<int> activeNote_{-1};
+
+    // Last values logged (UI thread only).
+    int loggedNonFinite_ = 0;
+    int loggedCc_[128] = {};
 };
 
 }  // namespace mw
