@@ -43,6 +43,7 @@ public:
 
     MidiReader& midi() { return midiReader_; }
     const WavetableBank& bank() const { return core_.bank(); }
+    SynthCore& core() { return core_; }  // UI thread: only the thread-safe getters / popUiUpdate
     EngineStats stats();
 
     oboe::DataCallbackResult onAudioReady(oboe::AudioStream* stream, void* audioData, int32_t numFrames) override;

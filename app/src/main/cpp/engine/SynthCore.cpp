@@ -151,6 +151,7 @@ void SynthCore::renderBlock(float* left, float* right, int n) {
         left[i] = std::tanh(left[i] * g);  // soft safety clip
         right[i] = std::tanh(right[i] * g);
     }
+    publishViz();
 }
 
 void SynthCore::handleEvent(const Event& e) {
@@ -161,18 +162,13 @@ void SynthCore::handleEvent(const Event& e) {
             bend_.target = std::clamp((static_cast<float>(e.value) - 8192.f) / 8192.f, -1.f, 1.f);
             break;
         case EventType::ChannelPressure: pressure_.target = e.data2 / 127.f; break;
-        case EventType::ControlChange:
-            ccSeen_[e.data1 & 0x7F].fetch_add(1, std::memory_order_relaxed);
-            switch (e.data1) {
-                case 1: modWheel_.target = e.data2 / 127.f; break;
-                case 64: setSustain(e.data2 >= 64); break;
-                case 120:  // all sound off
-                    allNotesOff();
-                    for (Voice& v : voices_) v.kill();
-                    break;
-                case 123: allNotesOff(); break;
-                default: break;
-            }
+        case EventType::ControlChange: handleControlChange(e.data1 & 0x7F, e.data2 & 0x7F); break;
+        case EventType::SetLearn:
+            learnType_ = e.data2;
+            learnId_ = e.value;
+            break;
+        case EventType::SetCcMap:
+            ccMap_[e.data1 & 0x7F] = {e.data2, e.value};
             break;
         case EventType::SetParam:
             params_.setBase(e.value, e.fvalue);
@@ -183,7 +179,11 @@ void SynthCore::handleEvent(const Event& e) {
                 snapshots_[e.data1][e.value] = e.fvalue;
             }
             break;
-        case EventType::SetMorph: applyMorph(e.fvalue, e.fvalue2); break;
+        case EventType::SetMorph:
+            morphX_ = e.fvalue;
+            morphY_ = e.fvalue2;
+            applyMorph(morphX_, morphY_);
+            break;
         case EventType::SetMacro:
             if (e.data1 < kMacroSlots) {
                 macros_[e.data1].value = std::clamp(e.fvalue, 0.f, 1.f);
@@ -200,6 +200,96 @@ void SynthCore::handleEvent(const Event& e) {
             break;
         case EventType::AllNotesOff: allNotesOff(); break;
     }
+}
+
+// ---------------------------------------------------------------- MIDI CC
+
+void SynthCore::handleControlChange(int cc, int value) {
+    ccSeen_[cc].fetch_add(1, std::memory_order_relaxed);
+
+    // Sustain and channel-mode messages (120+) are never learnable.
+    const bool learnable = cc != 64 && cc < 120;
+    if (learnable && learnType_ != kNoTarget) {
+        // A CC drives one target; drop any other CC already mapped to the same target.
+        for (CcMap& m : ccMap_) {
+            if (m.type == learnType_ && m.id == learnId_) m.type = kNoTarget;
+        }
+        ccMap_[cc] = {learnType_, learnId_};
+        UiUpdate u;
+        u.kind = UiUpdate::Learned;
+        u.cc = static_cast<uint8_t>(cc);
+        u.targetType = learnType_;
+        u.id = learnId_;
+        uiUpdates_.push(u);
+        learnType_ = kNoTarget;
+    }
+    if (learnable && ccMap_[cc].type != kNoTarget) {
+        applyMappedCc(cc, value);  // a mapping overrides the built-in meaning (e.g. mod wheel)
+        return;
+    }
+    switch (cc) {
+        case 1: modWheel_.target = value / 127.f; break;
+        case 64: setSustain(value >= 64); break;
+        case 120:  // all sound off
+            allNotesOff();
+            for (Voice& v : voices_) v.kill();
+            break;
+        case 123: allNotesOff(); break;
+        default: break;
+    }
+}
+
+void SynthCore::applyMappedCc(int cc, int value) {
+    const CcMap m = ccMap_[cc];
+    const float v = static_cast<float>(value) / 127.f;
+    UiUpdate u;
+    u.id = m.id;
+    switch (m.type) {
+        case kTargetParam:
+            if (m.id < 0 || m.id >= kParamCount) return;
+            params_.setBase(m.id, fromNormalized(kParamInfo[m.id], v));
+            u.kind = UiUpdate::Param;
+            u.value = params_.base(m.id);
+            break;
+        case kTargetMacro:
+            if (m.id < 0 || m.id >= kMacroSlots) return;
+            macros_[m.id].value = m.id >= 4 ? (value >= 64 ? 1.f : 0.f) : v;  // holds are on/off
+            recomputeMacroOffsets();
+            u.kind = UiUpdate::Macro;
+            u.value = macros_[m.id].value;
+            break;
+        case kTargetMorphX:
+            morphX_ = v;
+            applyMorph(morphX_, morphY_);
+            u.kind = UiUpdate::MorphX;
+            u.value = v;
+            break;
+        case kTargetMorphY:
+            morphY_ = v;
+            applyMorph(morphX_, morphY_);
+            u.kind = UiUpdate::MorphY;
+            u.value = v;
+            break;
+        default: return;
+    }
+    uiUpdates_.push(u);  // if the UI is slow and the queue is full, the knob just lags
+}
+
+void SynthCore::publishViz() {
+    const auto set = [this](int i, float v) { viz_[i].store(v, std::memory_order_relaxed); };
+    const ParamStore& p = params_;
+    set(VizOsc1Table, static_cast<float>(p.stepped(ParamId::Osc1Table)));
+    set(VizOsc1Pos, p.end(ParamId::Osc1Position));
+    set(VizOsc1Level, p.end(ParamId::Osc1Level));
+    set(VizOsc1Oct, static_cast<float>(p.stepped(ParamId::Osc1Octave)));
+    set(VizOsc2Table, static_cast<float>(p.stepped(ParamId::Osc2Table)));
+    set(VizOsc2Pos, p.end(ParamId::Osc2Position));
+    set(VizOsc2Level, p.end(ParamId::Osc2Level));
+    set(VizOsc2Oct, static_cast<float>(p.stepped(ParamId::Osc2Octave)));
+    set(VizCutoff, p.end(ParamId::FilterCutoff));
+    set(VizReso, p.end(ParamId::FilterResonance));
+    set(VizMode, static_cast<float>(p.stepped(ParamId::FilterMode)));
+    set(VizDrive, p.end(ParamId::FilterDrive));
 }
 
 // ---------------------------------------------------------------- voice allocation

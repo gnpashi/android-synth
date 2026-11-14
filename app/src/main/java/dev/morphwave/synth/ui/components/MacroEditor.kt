@@ -32,7 +32,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.morphwave.synth.SynthViewModel
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import dev.morphwave.synth.engine.ParamInfo
+import dev.morphwave.synth.midi.LearnTarget
 import dev.morphwave.synth.model.MacroAssign
 import dev.morphwave.synth.model.Slots
 import dev.morphwave.synth.ui.SynthColors
@@ -54,19 +57,32 @@ fun MacroEditor(vm: SynthViewModel, modifier: Modifier = Modifier) {
                 letterSpacing = 1.5.sp, modifier = Modifier.padding(end = 6.dp))
             for (i in 0 until Slots.TOTAL) {
                 val selected = i == slot
-                Text(
-                    Slots.label(i),
-                    color = if (selected) SynthColors.Background else SynthColors.Text,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier
-                        .background(
-                            if (selected) SynthColors.Accent else SynthColors.SurfaceHigh,
-                            RoundedCornerShape(6.dp),
-                        )
-                        .clickable { slot = i }
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                )
+                val target = LearnTarget.Macro(i)
+                val learning = vm.learn.learning == target
+                val cc = vm.learn.ccFor(target)
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        Slots.label(i),
+                        color = if (selected || learning) SynthColors.Background else SynthColors.Text,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .background(
+                                when {
+                                    learning -> SynthColors.Accent2
+                                    selected -> SynthColors.Accent
+                                    else -> SynthColors.SurfaceHigh
+                                },
+                                RoundedCornerShape(6.dp),
+                            )
+                            // Long-press = MIDI learn (the way to put a hold button on a keyboard pad/button).
+                            .pointerInput(i) {
+                                detectTapGestures(onTap = { slot = i }, onLongPress = { vm.learn.start(target) })
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                    if (cc != null) Text("CC$cc", color = SynthColors.TextDim, fontSize = 9.sp)
+                }
             }
         }
 

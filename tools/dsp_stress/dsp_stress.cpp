@@ -194,6 +194,43 @@ int main() {
     problems += morphNans > 0 || morphVMin < 3;
     std::printf("non-finite blocks: %d, min voices %d, max sample jump %.3f\n", morphNans, morphVMin, morphJump);
 
+    std::printf("\n== MIDI learn + CC mapping test ==\n");
+    {
+        auto cc = [&](int num, int val) {
+            Event e;
+            e.type = EventType::ControlChange;
+            e.data1 = static_cast<uint8_t>(num);
+            e.data2 = static_cast<uint8_t>(val);
+            r.send(e);
+        };
+        UiUpdate upd;
+        while (r.core.popUiUpdate(upd)) {}
+        // Learn CC 21 -> cutoff, CC 22 -> morph X, CC 23 -> hold H2
+        const int targets[3][2] = {{kTargetParam, static_cast<int>(ParamId::FilterCutoff)}, {kTargetMorphX, 0},
+                                   {kTargetMacro, 5}};
+        int learned = 0;
+        for (int i = 0; i < 3; ++i) {
+            Event l;
+            l.type = EventType::SetLearn;
+            l.data2 = static_cast<uint8_t>(targets[i][0]);
+            l.value = targets[i][1];
+            r.send(l);
+            cc(21 + i, 64);
+            while (r.core.popUiUpdate(upd)) learned += upd.kind == UiUpdate::Learned && upd.cc == 21 + i;
+        }
+        const int nanBefore2 = r.core.nonFiniteCount();
+        int updates = 0;
+        for (int b = 0; b < static_cast<int>(10.f * kSr / kBlock); ++b) {
+            cc(21 + b % 3, static_cast<int>(u(rng) * 127));
+            r.block();
+            while (r.core.popUiUpdate(upd)) ++updates;
+        }
+        const int ccNans = r.core.nonFiniteCount() - nanBefore2;
+        const bool bad = learned != 3 || updates < 1000 || ccNans > 0;
+        problems += bad;
+        std::printf("learned %d/3, UI updates %d, non-finite %d%s\n", learned, updates, ccNans, bad ? "  <-- PROBLEM" : "");
+    }
+
     std::printf("\n%s (%d problems)\n", problems ? "FAILED" : "PASSED", problems);
     return problems ? 1 : 0;
 }

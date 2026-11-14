@@ -3,7 +3,9 @@
 #include <jni.h>
 
 #include <algorithm>
+#include <cmath>
 #include <memory>
+#include <vector>
 #include <mutex>
 #include <string>
 
@@ -97,6 +99,76 @@ JNIEXPORT void JNICALL JNI_FN(nativeSetMacroAssign)(JNIEnv*, jobject, jint slot,
     e.value = paramId;
     e.fvalue = amount;
     engine()->pushUiEvent(e);
+}
+
+// targetType < 0 cancels learning.
+JNIEXPORT void JNICALL JNI_FN(nativeSetLearn)(JNIEnv*, jobject, jint targetType, jint targetId) {
+    mw::Event e;
+    e.type = mw::EventType::SetLearn;
+    e.data2 = targetType < 0 ? mw::kNoTarget : static_cast<uint8_t>(targetType);
+    e.value = targetId;
+    engine()->pushUiEvent(e);
+}
+
+// targetType < 0 clears the mapping of this CC.
+JNIEXPORT void JNICALL JNI_FN(nativeSetCcMap)(JNIEnv*, jobject, jint cc, jint targetType, jint targetId) {
+    mw::Event e;
+    e.type = mw::EventType::SetCcMap;
+    e.data1 = static_cast<uint8_t>(cc & 0x7F);
+    e.data2 = targetType < 0 ? mw::kNoTarget : static_cast<uint8_t>(targetType);
+    e.value = targetId;
+    engine()->pushUiEvent(e);
+}
+
+// Drains engine->UI updates as flat groups of 5 floats: kind, id, value, cc, targetType.
+JNIEXPORT jfloatArray JNICALL JNI_FN(nativePollUpdates)(JNIEnv* env, jobject) {
+    static thread_local std::vector<float> buf;
+    buf.clear();
+    mw::UiUpdate u;
+    while (buf.size() < 5 * 256 && engine()->core().popUiUpdate(u)) {
+        buf.insert(buf.end(), {static_cast<float>(u.kind), static_cast<float>(u.id), u.value,
+                               static_cast<float>(u.cc), static_cast<float>(u.targetType)});
+    }
+    jfloatArray arr = env->NewFloatArray(static_cast<jsize>(buf.size()));
+    if (!buf.empty()) env->SetFloatArrayRegion(arr, 0, static_cast<jsize>(buf.size()), buf.data());
+    return arr;
+}
+
+JNIEXPORT jfloatArray JNICALL JNI_FN(nativeGetViz)(JNIEnv* env, jobject) {
+    float v[mw::SynthCore::VizCount];
+    for (int i = 0; i < mw::SynthCore::VizCount; ++i) v[i] = engine()->core().viz(i);
+    jfloatArray arr = env->NewFloatArray(mw::SynthCore::VizCount);
+    env->SetFloatArrayRegion(arr, 0, mw::SynthCore::VizCount, v);
+    return arr;
+}
+
+// One cycle of osc 1 (plus osc 2 at its octave ratio) as currently set, normalised to ±1.
+JNIEXPORT jfloatArray JNICALL JNI_FN(nativeGetWaveform)(JNIEnv* env, jobject, jint points) {
+    using C = mw::SynthCore;
+    C& core = engine()->core();
+    const mw::WavetableBank& bank = core.bank();
+    const auto table = [&](float idx) -> const mw::Wavetable& {
+        return bank.get(std::clamp(static_cast<int>(idx), 0, bank.size() - 1));
+    };
+    const mw::Wavetable& t1 = table(core.viz(C::VizOsc1Table));
+    const mw::Wavetable& t2 = table(core.viz(C::VizOsc2Table));
+    const float l1 = core.viz(C::VizOsc1Level), l2 = core.viz(C::VizOsc2Level);
+    const float p1 = core.viz(C::VizOsc1Pos), p2 = core.viz(C::VizOsc2Pos);
+    const float ratio = std::exp2(core.viz(C::VizOsc2Oct) - core.viz(C::VizOsc1Oct));
+    std::vector<float> out(std::max(points, 2));
+    float peak = 1e-6f;
+    for (size_t i = 0; i < out.size(); ++i) {
+        const float ph = static_cast<float>(i) / static_cast<float>(out.size() - 1);
+        float s = 0.f;
+        if (l1 > 0.f) s += l1 * t1.sampleAt(p1, ph);
+        if (l2 > 0.f) s += l2 * t2.sampleAt(p2, ph * ratio);
+        out[i] = s;
+        peak = std::max(peak, std::fabs(s));
+    }
+    for (float& s : out) s /= peak;
+    jfloatArray arr = env->NewFloatArray(static_cast<jsize>(out.size()));
+    env->SetFloatArrayRegion(arr, 0, static_cast<jsize>(out.size()), out.data());
+    return arr;
 }
 
 JNIEXPORT void JNICALL JNI_FN(nativeAllNotesOff)(JNIEnv*, jobject) {

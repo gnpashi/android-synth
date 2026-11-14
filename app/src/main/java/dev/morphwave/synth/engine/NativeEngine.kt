@@ -30,6 +30,17 @@ object NativeEngine {
     external fun nativeSetMacro(slot: Int, value: Float)
     /** paramId -1 clears the assignment; amount is a normalized offset -1..1 */
     external fun nativeSetMacroAssign(slot: Int, index: Int, paramId: Int, amount: Float)
+
+    /** Arms MIDI learn: the next CC is mapped to this target. targetType < 0 cancels. */
+    external fun nativeSetLearn(targetType: Int, targetId: Int)
+    /** Sets (or with targetType < 0 clears) the mapping of one CC number. */
+    external fun nativeSetCcMap(cc: Int, targetType: Int, targetId: Int)
+    /** Engine -> UI updates, flat groups of 5: kind, id, value, cc, targetType. */
+    external fun nativePollUpdates(): FloatArray
+    /** Effective values for the visualisations (see SynthCore::Viz). */
+    external fun nativeGetViz(): FloatArray
+    /** One normalised cycle of the current oscillator mix. */
+    external fun nativeGetWaveform(points: Int): FloatArray
     external fun nativeGetParamTable(): String
     external fun nativeGetWavetableNames(): Array<String>
     external fun nativeGetStats(): FloatArray

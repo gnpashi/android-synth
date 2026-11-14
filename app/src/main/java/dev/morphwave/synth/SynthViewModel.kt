@@ -1,22 +1,30 @@
 package dev.morphwave.synth
 
 import android.app.Application
+import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import dev.morphwave.synth.data.Patch
+import dev.morphwave.synth.data.PresetRepository
 import dev.morphwave.synth.engine.EngineStats
 import dev.morphwave.synth.engine.NativeEngine
 import dev.morphwave.synth.engine.ParamInfo
 import dev.morphwave.synth.engine.ParamRegistry
+import dev.morphwave.synth.midi.LearnTarget
 import dev.morphwave.synth.midi.MidiDeviceMonitor
+import dev.morphwave.synth.midi.MidiLearn
 import dev.morphwave.synth.model.Corners
 import dev.morphwave.synth.model.Factory
 import dev.morphwave.synth.model.MacroAssign
 import dev.morphwave.synth.model.MacroSlot
 import dev.morphwave.synth.model.Slots
+import dev.morphwave.synth.sensors.TiltController
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -46,16 +54,44 @@ class SynthViewModel(app: Application) : AndroidViewModel(app) {
     val macroValues = mutableStateListOf<Float>().apply { repeat(Slots.TOTAL) { add(0f) } }
     val macroSlots = mutableStateListOf<MacroSlot>().apply { addAll(Factory.slots(registry)) }
 
+    // ---- MIDI
     val midi = MidiDeviceMonitor(app).also { it.start() }
+    val learn = MidiLearn(app, registry)
+
+    // ---- Presets
+    private val presets = PresetRepository(app, registry)
+    val presetNames = mutableStateListOf<String>()
+    var currentPreset by mutableStateOf<String?>(null)
+        private set
+
+    // ---- Tilt
+    private val prefs = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
+    private val tilt = TiltController(app, ::onTilt)
+    val tiltAvailable get() = tilt.available
+    var tiltEnabled by mutableStateOf(false)
+        private set
+    /** 0 = morph pad X/Y, 1..4 = macro knob M1..M4 (forward tilt raises it). */
+    var tiltTarget by mutableIntStateOf(prefs.getInt("tiltTarget", 0))
+        private set
+    var tiltRangeDeg by mutableFloatStateOf(prefs.getFloat("tiltRange", 25f))
+        private set
+    private var tiltBaseX = 0f
+    private var tiltBaseY = 0f
+    private var tiltBaseMacro = 0f
 
     private val _stats = MutableStateFlow(EngineStats())
     val stats: StateFlow<EngineStats> = _stats.asStateFlow()
-    private var statsJob: Job? = null
+    private var pollJob: Job? = null
 
     init {
-        snapshots.forEachIndexed { i, s -> NativeEngine.nativeSetSnapshot(i, s) }
-        macroSlots.indices.forEach(::sendSlot)
-        setMorph(0f, 0f)  // start on corner A
+        val session = presets.loadSession()
+        if (session != null) {
+            applyPatch(session.first)
+            currentPreset = session.second
+        } else {
+            applyPatch(factoryPatch())
+        }
+        refreshPresetNames()
     }
 
     fun param(key: String): ParamInfo = registry[key]
@@ -156,29 +192,180 @@ class SynthViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ---------------------------------------------------------------- MIDI learn
+
+    fun learnLabel(t: LearnTarget): String = when (t) {
+        is LearnTarget.Param -> dev.morphwave.synth.ui.components.paramLabel(registry.params[t.paramId])
+        is LearnTarget.Macro -> "${Slots.label(t.slot)} ${macroSlots[t.slot].name}"
+        LearnTarget.MorphX -> "Morph pad X"
+        LearnTarget.MorphY -> "Morph pad Y"
+    }
+
+    /** Applies values that the engine changed from MIDI CCs, and MIDI-learn results. */
+    private fun pollEngineUpdates() {
+        val u = NativeEngine.nativePollUpdates()
+        var morphMoved = false
+        var i = 0
+        while (i + 4 < u.size) {
+            val kind = u[i].toInt()
+            val id = u[i + 1].toInt()
+            val v = u[i + 2]
+            when (kind) {
+                0 -> if (id in values.indices) values[id] = v
+                1 -> if (id in macroValues.indices) macroValues[id] = v
+                2 -> { morphX = v; morphMoved = true }
+                3 -> { morphY = v; morphMoved = true }
+                4 -> learn.onLearned(u[i + 3].toInt(), u[i + 4].toInt(), id)
+            }
+            i += 5
+        }
+        if (morphMoved) mirrorMorph()
+    }
+
+    // ---------------------------------------------------------------- tilt
+
+    fun setTiltOn(on: Boolean) {
+        tiltEnabled = on && tilt.available
+        if (tiltEnabled) {
+            tiltBaseX = morphX
+            tiltBaseY = morphY
+            tiltBaseMacro = if (tiltTarget > 0) macroValues[tiltTarget - 1] else 0f
+            tilt.start()
+        } else {
+            tilt.stop()
+        }
+    }
+
+    fun chooseTiltTarget(target: Int) {
+        tiltTarget = target.coerceIn(0, 4)
+        prefs.edit().putInt("tiltTarget", tiltTarget).apply()
+        if (tiltEnabled) setTiltOn(true)  // recentre on the new target
+    }
+
+    fun chooseTiltRange(deg: Float) {
+        tiltRangeDeg = deg.coerceIn(10f, 60f)
+        prefs.edit().putFloat("tiltRange", tiltRangeDeg).apply()
+    }
+
+    private fun onTilt(roll: Float, pitch: Float) {
+        if (!tiltEnabled) return
+        val range = Math.toRadians(tiltRangeDeg.toDouble()).toFloat()
+        if (tiltTarget == 0) {
+            // Right edge down -> towards B/D, top edge away -> towards A/B (like a joystick).
+            setMorph(tiltBaseX + roll / range * 0.5f, tiltBaseY - pitch / range * 0.5f)
+        } else {
+            setMacro(tiltTarget - 1, tiltBaseMacro + pitch / range)
+        }
+    }
+
+    // ---------------------------------------------------------------- presets
+
+    fun refreshPresetNames() {
+        presetNames.clear()
+        presetNames.addAll(presets.list())
+    }
+
+    fun presetExists(name: String) = presets.exists(name)
+
+    fun savePreset(name: String): Boolean {
+        val clean = presets.sanitize(name)
+        if (clean.isEmpty()) return false
+        presets.save(clean, currentPatch())
+        currentPreset = clean
+        refreshPresetNames()
+        return true
+    }
+
+    fun loadPreset(name: String) {
+        val p = presets.load(name) ?: return
+        applyPatch(p)
+        currentPreset = name
+    }
+
+    fun loadFactory() {
+        applyPatch(factoryPatch())
+        currentPreset = null
+    }
+
+    fun deletePreset(name: String) {
+        presets.delete(name)
+        if (currentPreset == name) currentPreset = null
+        refreshPresetNames()
+    }
+
+    private fun factoryPatch(): Patch {
+        val snaps = Factory.snapshots(registry)
+        return Patch(
+            values = snaps[0].copyOf(),
+            snapshots = snaps,
+            slots = Factory.slots(registry),
+            macroValues = List(Slots.TOTAL) { 0f },
+            morphX = 0f,
+            morphY = 0f,
+        )
+    }
+
+    private fun currentPatch() = Patch(
+        values = FloatArray(values.size) { values[it] },
+        snapshots = snapshots.map { it.copyOf() },
+        slots = macroSlots.toList(),
+        macroValues = macroValues.toList(),
+        morphX = morphX,
+        morphY = morphY,
+    )
+
+    private fun applyPatch(p: Patch) {
+        NativeEngine.nativeAllNotesOff()
+        p.snapshots.forEachIndexed { i, s ->
+            snapshots[i] = s.copyOf()
+            NativeEngine.nativeSetSnapshot(i, s)
+        }
+        macroSlots.clear()
+        val slots = p.slots.ifEmpty { Factory.slots(registry) }
+        macroSlots.addAll(List(Slots.TOTAL) { i -> slots.getOrElse(i) { MacroSlot(Slots.label(i), emptyList()) } })
+        macroSlots.indices.forEach(::sendSlot)
+        for (i in 0 until Slots.TOTAL) {
+            macroValues[i] = -1f  // force resend
+            setMacro(i, if (i < Slots.MACROS) p.macroValues.getOrElse(i) { 0f } else 0f)
+        }
+        setMorph(p.morphX, p.morphY)
+        // Exact saved values on top of the blend (knob edits made after the last pad move).
+        registry.params.forEach { info ->
+            values[info.id] = Float.NaN  // force resend
+            setParam(info, p.values[info.id])
+        }
+    }
+
     // ---------------------------------------------------------------- audio lifecycle
 
     fun startAudio() {
         NativeEngine.nativeStart()
-        statsJob?.cancel()
-        statsJob = viewModelScope.launch {
+        if (tiltEnabled) tilt.start()
+        pollJob?.cancel()
+        pollJob = viewModelScope.launch {
+            var tick = 0
             while (isActive) {
-                _stats.value = EngineStats.from(NativeEngine.nativeGetStats())
-                delay(250)
+                pollEngineUpdates()
+                if (tick++ % 8 == 0) _stats.value = EngineStats.from(NativeEngine.nativeGetStats())
+                delay(33)
             }
         }
     }
 
     fun stopAudio() {
-        statsJob?.cancel()
+        pollJob?.cancel()
+        tilt.stop()
+        if (learn.learning != null) learn.cancel()
         NativeEngine.nativeAllNotesOff()
         // Release any hold buttons that were down when the app went to the background.
         for (h in 0 until Slots.HOLDS) setHold(h, false)
+        presets.saveSession(currentPatch(), currentPreset)
         NativeEngine.nativeStop()
         _stats.value = EngineStats.from(NativeEngine.nativeGetStats())
     }
 
     override fun onCleared() {
+        tilt.stop()
         midi.stop()
         super.onCleared()
     }

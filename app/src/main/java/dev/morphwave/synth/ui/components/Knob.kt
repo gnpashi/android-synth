@@ -28,6 +28,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.morphwave.synth.engine.ParamInfo
+import dev.morphwave.synth.midi.LearnTarget
+import dev.morphwave.synth.midi.LocalMidiLearn
 import dev.morphwave.synth.ui.SynthColors
 import kotlin.math.abs
 import kotlin.math.cos
@@ -54,7 +56,12 @@ fun Knob(
     modifier: Modifier = Modifier,
     size: Dp = 96.dp,
     bipolar: Boolean = false,
+    learnTarget: LearnTarget? = null,
 ) {
+    val learn = LocalMidiLearn.current
+    val isLearning = learnTarget != null && learn?.learning == learnTarget
+    val mappedCc = learnTarget?.let { learn?.ccFor(it) }
+    val target by rememberUpdatedState(learnTarget)
     val current by rememberUpdatedState(normalized)
     val change by rememberUpdatedState(onChange)
     val reset by rememberUpdatedState(onReset)
@@ -81,11 +88,17 @@ fun Knob(
                     }
                 }
                 .pointerInput(Unit) {
-                    detectTapGestures(onDoubleTap = { reset() })
+                    detectTapGestures(
+                        onDoubleTap = { reset() },
+                        onLongPress = { target?.let { t -> learn?.start(t) } },
+                    )
                 },
             contentAlignment = Alignment.Center,
         ) {
             Canvas(Modifier.size(size)) {
+                if (isLearning) {
+                    drawCircle(SynthColors.Accent2.copy(alpha = 0.25f), radius = this.size.minDimension / 2f)
+                }
                 val stroke = this.size.minDimension * 0.09f
                 val d = this.size.minDimension - stroke
                 val topLeft = Offset((this.size.width - d) / 2f, (this.size.height - d) / 2f)
@@ -121,6 +134,15 @@ fun Knob(
                 maxLines = 1,
                 overflow = TextOverflow.Clip,
             )
+            if (mappedCc != null || isLearning) {
+                Text(
+                    if (isLearning) "MIDI?" else "CC$mappedCc",
+                    color = if (isLearning) SynthColors.Accent2 else SynthColors.TextDim,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                )
+            }
         }
         Text(label, color = SynthColors.TextDim, fontSize = labelSize, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
@@ -146,6 +168,7 @@ fun ParamKnob(
         modifier = modifier,
         size = size,
         bipolar = info.bipolar,
+        learnTarget = LearnTarget.Param(info.id),
     )
 }
 

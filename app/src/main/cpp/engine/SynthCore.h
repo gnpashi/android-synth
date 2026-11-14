@@ -11,6 +11,7 @@
 #include "dsp/Smoother.h"
 #include "dsp/Wavetable.h"
 #include "params/ParamStore.h"
+#include "util/SpscQueue.h"
 
 namespace mw {
 
@@ -44,6 +45,17 @@ public:
     int lastParamId() const { return lastParamId_.load(std::memory_order_relaxed); }
     int ccCount(int cc) const { return ccSeen_[cc & 0x7F].load(std::memory_order_relaxed); }
 
+    // UI thread only: values changed by MIDI CC mappings, and MIDI-learn results.
+    bool popUiUpdate(UiUpdate& u) { return uiUpdates_.pop(u); }
+
+    // Effective (post-macro, smoothed) values for the visualisations, published every block.
+    enum Viz {
+        VizOsc1Table, VizOsc1Pos, VizOsc1Level, VizOsc1Oct,
+        VizOsc2Table, VizOsc2Pos, VizOsc2Level, VizOsc2Oct,
+        VizCutoff, VizReso, VizMode, VizDrive, VizCount
+    };
+    float viz(int i) const { return viz_[i].load(std::memory_order_relaxed); }
+
 private:
     void noteOn(int note, int velocity);
     void noteOff(int note);
@@ -62,6 +74,21 @@ private:
         float value = 0.f;
         MacroAssign assigns[kMacroAssigns];
     };
+
+    void handleControlChange(int cc, int value);
+    void applyMappedCc(int cc, int value);
+    void publishViz();
+
+    struct CcMap {
+        uint8_t type = kNoTarget;
+        int id = 0;
+    };
+    CcMap ccMap_[128];
+    uint8_t learnType_ = kNoTarget;
+    int learnId_ = 0;
+    float morphX_ = 0.f, morphY_ = 0.f;
+    SpscQueue<UiUpdate, 512> uiUpdates_;
+    std::atomic<float> viz_[VizCount] = {};
 
     float snapshots_[kSnapshots][kParamCount];
     MacroSlot macros_[kMacroSlots];

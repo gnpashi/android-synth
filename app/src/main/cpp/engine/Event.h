@@ -16,6 +16,27 @@ enum class EventType : uint8_t {
     SetMorph,          // fvalue: x 0..1, fvalue2: y 0..1 (applies the blend of the 4 snapshots)
     SetMacro,          // data1: slot, fvalue: 0..1
     SetMacroAssign,    // data1: slot, data2: index, value: param id (-1 = none), fvalue: amount -1..1
+    SetLearn,          // data2: target type (kNoTarget = cancel), value: target id. Next CC gets mapped.
+    SetCcMap,          // data1: cc, data2: target type (kNoTarget = clear), value: target id
+};
+
+// MIDI CC mapping targets
+enum CcTargetType : uint8_t {
+    kTargetParam = 0,   // id = param id
+    kTargetMacro = 1,   // id = slot 0-7 (4-7 are holds: CC >= 64 = pressed)
+    kTargetMorphX = 2,
+    kTargetMorphY = 3,
+    kNoTarget = 255,
+};
+
+// Engine -> UI notifications (audio thread produces, UI thread polls).
+struct UiUpdate {
+    enum Kind : uint8_t { Param = 0, Macro = 1, MorphX = 2, MorphY = 3, Learned = 4 };
+    uint8_t kind = Param;
+    uint8_t cc = 0;        // Learned: the CC number
+    uint8_t targetType = 0;  // Learned: CcTargetType
+    int32_t id = 0;
+    float value = 0.f;
 };
 
 struct Event {

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cmath>
 #include <memory>
 #include <string>
 #include <vector>
@@ -27,6 +28,22 @@ public:
     }
     float* frameMut(int level, int f) {
         return data_.data() + (static_cast<size_t>(level) * numFrames_ + f) * kStride;
+    }
+
+    // Non-real-time sampling for visualisation: position 0..1, phase 0..1, full-bandwidth level.
+    float sampleAt(float position, float phase) const {
+        const float fpos = std::fmin(std::fmax(position, 0.f), 1.f) * static_cast<float>(numFrames_ - 1);
+        const int f0 = static_cast<int>(fpos);
+        const int f1 = f0 + 1 < numFrames_ ? f0 + 1 : f0;
+        const float ff = fpos - static_cast<float>(f0);
+        const float idx = (phase - std::floor(phase)) * kSize;
+        const int i0 = static_cast<int>(idx) % kSize;
+        const float fr = idx - std::floor(idx);
+        const float* a = frame(0, f0);
+        const float* b = frame(0, f1);
+        const float va = a[i0] + (a[i0 + 1] - a[i0]) * fr;
+        const float vb = b[i0] + (b[i0 + 1] - b[i0]) * fr;
+        return va + (vb - va) * ff;
     }
 
     // Highest harmonic stored at a level.

@@ -1,4 +1,4 @@
-package dev.morphwave.synth.ui.screens
+﻿package dev.morphwave.synth.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -30,12 +31,13 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.morphwave.synth.SynthViewModel
 import dev.morphwave.synth.engine.EngineStats
+import dev.morphwave.synth.midi.LocalMidiLearn
 import dev.morphwave.synth.midi.MidiStatus
 import dev.morphwave.synth.ui.SynthColors
 import dev.morphwave.synth.ui.components.PianoStrip
 import kotlinx.coroutines.launch
 
-private val PAGES = listOf("Play", "Osc", "Filter", "Mod", "FX")
+private val PAGES = listOf("Play", "Osc", "Filter", "Mod", "FX", "Presets")
 
 @Composable
 fun MainScreen(vm: SynthViewModel) {
@@ -44,49 +46,105 @@ fun MainScreen(vm: SynthViewModel) {
     val pager = rememberPagerState { PAGES.size }
     val scope = rememberCoroutineScope()
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .background(SynthColors.Background)
-            .padding(horizontal = 20.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        TopBar(
-            page = pager.currentPage,
-            onPage = { scope.launch { pager.animateScrollToPage(it) } },
-            midi = midi,
-            stats = stats,
-            onMidiTap = { vm.midi.rescan() },
-        )
+    CompositionLocalProvider(LocalMidiLearn provides vm.learn) {
+        Box(Modifier.fillMaxSize().background(SynthColors.Background)) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                TopBar(
+                    page = pager.currentPage,
+                    onPage = { scope.launch { pager.animateScrollToPage(it) } },
+                    midi = midi,
+                    stats = stats,
+                    onMidiTap = { vm.midi.rescan() },
+                )
 
-        HorizontalPager(
-            state = pager,
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
-        ) { page ->
-            when (page) {
-                0 -> PerformPage(vm)
-                1 -> OscillatorPage(vm)
-                2 -> FilterEnvPage(vm)
-                3 -> ModulationPage(vm)
-                4 -> EffectsPage(vm)
+                HorizontalPager(
+                    state = pager,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                ) { page ->
+                    when (page) {
+                        0 -> PerformPage(vm)
+                        1 -> OscillatorPage(vm)
+                        2 -> FilterEnvPage(vm)
+                        3 -> ModulationPage(vm)
+                        4 -> EffectsPage(vm)
+                        5 -> PresetsPage(vm)
+                    }
+                }
+
+                // The on-screen keys are only a fallback for testing without a MIDI keyboard.
+                if (midi !is MidiStatus.Connected) {
+                    PianoStrip(
+                        firstNote = 48,
+                        octaves = 2,
+                        onNoteOn = { vm.noteOn(it) },
+                        onNoteOff = { vm.noteOff(it) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(88.dp),
+                    )
+                }
+            }
+
+            vm.learn.learning?.let { target ->
+                LearnBanner(
+                    label = vm.learnLabel(target),
+                    mappedCc = vm.learn.ccFor(target),
+                    onClear = {
+                        vm.learn.clear(target)
+                        vm.learn.cancel()
+                    },
+                    onCancel = { vm.learn.cancel() },
+                    modifier = Modifier.align(Alignment.TopCenter),
+                )
             }
         }
-
-        // The on-screen keys are only a fallback for testing without a MIDI keyboard.
-        if (midi !is MidiStatus.Connected) {
-            PianoStrip(
-                firstNote = 48,
-                octaves = 2,
-                onNoteOn = { vm.noteOn(it) },
-                onNoteOff = { vm.noteOff(it) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(88.dp),
-            )
-        }
     }
+}
+
+@Composable
+private fun LearnBanner(
+    label: String,
+    mappedCc: Int?,
+    onClear: () -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier
+            .padding(top = 6.dp)
+            .background(SynthColors.Accent2, RoundedCornerShape(12.dp))
+            .padding(start = 18.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text("MIDI LEARN", color = SynthColors.Background, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        Text("Move a knob or fader on your keyboard → $label", color = SynthColors.Background, fontSize = 15.sp)
+        if (mappedCc != null) {
+            BannerButton("Remove CC$mappedCc", onClear)
+        }
+        BannerButton("Cancel", onCancel)
+    }
+}
+
+@Composable
+private fun BannerButton(text: String, onClick: () -> Unit) {
+    Text(
+        text,
+        color = SynthColors.Text,
+        fontSize = 14.sp,
+        fontWeight = FontWeight.SemiBold,
+        modifier = Modifier
+            .background(SynthColors.Background, RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+    )
 }
 
 @Composable
@@ -132,7 +190,7 @@ private fun TopBar(
                 fontSize = 13.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 200.dp),
+                modifier = Modifier.widthIn(max = 140.dp),
             )
         }
         Chip {
@@ -145,8 +203,8 @@ private fun TopBar(
                         .background(if (stats.exclusive) SynthColors.Ok else SynthColors.Warn, CircleShape)
                 )
                 Text(
-                    "%.1f ms · out %.0f ms · xr %d · cpu %.0f%% · v %d".format(
-                        stats.bufferMs, stats.latencyMs.coerceAtLeast(0f), stats.xruns,
+                    "%.0f ms · xr %d · cpu %.0f%% · v %d".format(
+                        stats.latencyMs.coerceAtLeast(stats.bufferMs), stats.xruns,
                         stats.cpuLoad * 100f, stats.activeVoices,
                     ),
                     color = SynthColors.TextDim,

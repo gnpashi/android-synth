@@ -17,7 +17,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.morphwave.synth.SynthViewModel
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.text.font.FontWeight
 import dev.morphwave.synth.ui.components.MacroEditor
 import dev.morphwave.synth.ui.components.ParamKnob
 import dev.morphwave.synth.ui.components.Section
@@ -85,7 +90,7 @@ fun OscillatorPage(vm: SynthViewModel) {
 @Composable
 fun ModulationPage(vm: SynthViewModel) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val size = knobSizeFor(maxWidth * 0.3f, maxHeight - 20.dp, rows = 2, maxPerRow = 2, sectionsPerRow = 1)
+        val size = knobSizeFor(maxWidth * 0.3f, maxHeight - 64.dp, rows = 2, maxPerRow = 2, sectionsPerRow = 1)
         Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(
                 Modifier.fillMaxHeight(),
@@ -105,8 +110,47 @@ fun ModulationPage(vm: SynthViewModel) {
                         }
                     }
                 }
+                TiltSettings(vm)
             }
             MacroEditor(vm, Modifier.weight(1f).fillMaxHeight())
+        }
+    }
+}
+
+private val TILT_TARGETS = listOf("Pad", "M1", "M2", "M3", "M4")
+
+/** What tilting the phone controls (the on/off toggle is on the Play page). */
+@Composable
+private fun TiltSettings(vm: SynthViewModel) {
+    Column(
+        Modifier
+            .background(SynthColors.Surface, RoundedCornerShape(12.dp))
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text("TILT →", color = SynthColors.Accent, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+            TILT_TARGETS.forEachIndexed { i, label ->
+                val sel = vm.tiltTarget == i
+                Text(
+                    label,
+                    color = if (sel) SynthColors.Background else SynthColors.Text,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .background(if (sel) SynthColors.Accent else SynthColors.SurfaceHigh, RoundedCornerShape(5.dp))
+                        .clickable { vm.chooseTiltTarget(i) }
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                )
+            }
+            Text(
+                "±${vm.tiltRangeDeg.toInt()}°",
+                color = SynthColors.Text,
+                fontSize = 12.sp,
+                modifier = Modifier
+                    .clickable { vm.chooseTiltRange(if (vm.tiltRangeDeg >= 45f) 15f else vm.tiltRangeDeg + 10f) }
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
+            )
         }
     }
 }
