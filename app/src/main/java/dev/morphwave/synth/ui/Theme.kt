@@ -3,7 +3,10 @@ package dev.morphwave.synth.ui
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 
 object SynthColors {
     val Background = Color(0xFF0E0F13)
@@ -19,8 +22,19 @@ object SynthColors {
     val Bad = Color(0xFFFF6B6B)
 }
 
+/**
+ * The instrument layout is always left-to-right (low notes on the left, knobs in signal-flow
+ * order), even when the device language is RTL such as Hebrew.
+ */
 @Composable
 fun MorphwaveTheme(content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        MorphwaveMaterialTheme(content)
+    }
+}
+
+@Composable
+private fun MorphwaveMaterialTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = darkColorScheme(
             primary = SynthColors.Accent,
